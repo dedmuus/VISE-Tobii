@@ -9,13 +9,22 @@
 namespace tfp {
 
 struct LookSettings {
+    // "starcitizen" (default) = head + eyes blended like Star Citizen's Tobii look,
+    // "classic" = head look plus an eye nudge only at the screen edges.
+    bool  sc_style          = true;
+    float input_mix         = 0.5f;   // SC "Input Mix": 1 = head only, 0 = eyes only
+    float camera_boost      = 1.0f;   // SC "Camera Boost": extra head sensitivity (1 = +100%) when eyes and head go the same way
+    float boost_deadzone    = 0.3f;   // SC "Camera Boost Deadzone": 0..1 from screen centre before boost starts
+    float center_stabilization = 0.4f;// SC "Center Stabilization": 0..1, bigger steady zone in the middle
+    bool  auto_center       = true;   // SC "Auto Center": slowly re-learns straight ahead
+    float auto_center_time_s= 20.0f;
     // Head tracking
     bool  head_enabled      = true;
-    float head_deadzone_deg = 1.5f;   // ignore small head wobble
+    float head_deadzone_deg = 1.0f;   // ignore small head wobble
     float head_range_yaw    = 25.0f;  // head turn (deg) that gives the full camera turn
     float head_range_pitch  = 15.0f;
-    float max_yaw_deg       = 90.0f;  // biggest camera turn left/right from head
-    float max_pitch_deg     = 35.0f;  // biggest camera tilt up/down from head
+    float max_yaw_deg       = 120.0f;  // biggest camera turn left/right from head
+    float max_pitch_deg     = 50.0f;  // biggest camera tilt up/down from head
     float curve             = 1.4f;   // >1 = gentle near centre, faster near the edge
     bool  invert_yaw        = false;
     bool  invert_pitch      = false;
@@ -28,7 +37,7 @@ struct LookSettings {
 
     // Smoothing (seconds; bigger = smoother but laggier)
     float head_smoothing_s  = 0.07f;
-    float gaze_smoothing_s  = 0.30f;
+    float gaze_smoothing_s  = 0.20f;
     float return_time_s     = 0.35f;  // how fast the view eases back when paused / tracking lost
 };
 
@@ -99,6 +108,61 @@ inline Offset gaze_offset(const Gaze& g, const LookSettings& s)
     if (s.invert_yaw) o.yaw = -o.yaw;
     if (s.invert_pitch) o.pitch = -o.pitch;
     return o;
+}
+
+// Star Citizen style: camera angle = max * (mix * head + (1 - mix) * eyes),
+// with gaze-driven boost of head sensitivity and a stabilised centre.
+inline Offset sc_offset(const HeadPose& h, const HeadPose& centre, const Gaze& g, const LookSettings& s)
+{
+    Offset o{};
+    const float stab = clampf(s.center_stabilization, 0.0f, 1.0f);
+    const float mix = clampf(s.input_mix, 0.0f, 1.0f);
+    const bool head_ok = s.head_enabled && h.valid;
+    const bool gaze_ok = s.gaze_enabled && g.valid;
+    // Eyes: -1..1 across the screen (right +, up +), with a small stabilised middle.
+    float gx = 0.0f, gy = 0.0f;
+    if (gaze_ok) {
+        const float cx = clampf(g.x * 2.0f - 1.0f, -1.0f, 1.0f);
+        const float cy = clampf(1.0f - g.y * 2.0f, -1.0f, 1.0f);
+        const float dz = 0.05f + 0.25f * stab;
+        gx = shape(cx, dz, 1.0f, 1.0f + stab);
+        gy = shape(cy, dz, 1.0f, 1.0f + stab);
+    }
+    // Head: -1..1 over the head range (left +, up +).
+    float hy = 0.0f, hp = 0.0f;
+    if (head_ok) {
+        const float dz = s.head_deadzone_deg + 4.0f * stab;
+        hy = shape(h.yaw - centre.yaw, dz, s.head_range_yaw, s.curve);
+        hp = shape(h.pitch - centre.pitch, dz, s.head_range_pitch, s.curve);
+        // Camera Boost: eyes toward the edge in the same direction as the head turn.
+        if (gaze_ok && s.camera_boost > 0.0f) {
+            const float ey = -edge(clampf(g.x * 2.0f - 1.0f, -1.0f, 1.0f), s.boost_deadzone);  // left +
+            const float ep = edge(clampf(1.0f - g.y * 2.0f, -1.0f, 1.0f), s.boost_deadzone);
+            if (ey * hy > 0.0f) hy *= 1.0f + s.camera_boost * std::fabs(ey);
+            if (ep * hp > 0.0f) hp *= 1.0f + s.camera_boost * std::fabs(ep);
+        }
+    }
+    // When one input is missing, the other gets the full range.
+    float wh = mix, we = 1.0f - mix;
+    if (!head_ok) { wh = 0.0f; we = gaze_ok ? 1.0f : 0.0f; }
+    if (!gaze_ok) { we = 0.0f; wh = head_ok ? 1.0f : 0.0f; }
+    o.yaw = (wh * hy + we * -gx) * s.max_yaw_deg;
+    o.pitch = (wh * hp + we * gy) * s.max_pitch_deg;
+    o.yaw = clampf(o.yaw, -170.0f, 170.0f);
+    o.pitch = clampf(o.pitch, -80.0f, 80.0f);
+    if (s.invert_yaw) o.yaw = -o.yaw;
+    if (s.invert_pitch) o.pitch = -o.pitch;
+    return o;
+}
+
+// Auto centre: while the head is near the centre, let the centre creep toward it.
+inline void auto_center(HeadPose& centre, const HeadPose& h, float dt, const LookSettings& s)
+{
+    if (!s.auto_center || !h.valid || !centre.valid) return;
+    if (std::fabs(h.yaw - centre.yaw) > 8.0f || std::fabs(h.pitch - centre.pitch) > 6.0f) return;
+    const float k = 1.0f - std::exp(-dt / std::max(s.auto_center_time_s, 1.0f));
+    centre.yaw += (h.yaw - centre.yaw) * k;
+    centre.pitch += (h.pitch - centre.pitch) * k;
 }
 
 // Frame-rate independent exponential smoothing toward target.

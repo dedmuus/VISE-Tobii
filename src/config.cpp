@@ -83,6 +83,13 @@ void parse_config(const std::string& text, Config& c)
         else if (k == "toggle_key") { const int vk = parse_key(v); if (vk >= 0) c.toggle_key = vk; }
         else if (k == "recenter_key") { const int vk = parse_key(v); if (vk >= 0) c.recenter_key = vk; }
         else if (k == "debug_log_seconds") c.debug_log_seconds = static_cast<int>(to_float(v, 0, 0, 3600));
+        else if (k == "look_style") { const auto l = lower(v); if (l == "starcitizen" || l == "classic") L.sc_style = l == "starcitizen"; }
+        else if (k == "input_mix") L.input_mix = to_float(v, L.input_mix, 0, 1);
+        else if (k == "camera_boost") L.camera_boost = to_float(v, L.camera_boost, 0, 4);
+        else if (k == "camera_boost_deadzone") L.boost_deadzone = to_float(v, L.boost_deadzone, 0, 0.95f);
+        else if (k == "center_stabilization") L.center_stabilization = to_float(v, L.center_stabilization, 0, 1);
+        else if (k == "auto_center") L.auto_center = to_bool(v, L.auto_center);
+        else if (k == "auto_center_time") L.auto_center_time_s = to_float(v, L.auto_center_time_s, 1, 300);
         else if (k == "head_tracking") L.head_enabled = to_bool(v, L.head_enabled);
         else if (k == "head_deadzone") L.head_deadzone_deg = to_float(v, L.head_deadzone_deg, 0, 20);
         else if (k == "head_range_yaw") L.head_range_yaw = to_float(v, L.head_range_yaw, 2, 90);
@@ -128,30 +135,48 @@ toggle_key=End
 ; "Straight ahead is here" -- press while looking at the middle of the screen.
 recenter_key=Home
 
+; ---- Look style ---------------------------------------------------------------
+; starcitizen = head and eyes blended like Star Citizen's Tobii look (default)
+; classic     = head look, eyes only nudge the view at the screen edges
+look_style=starcitizen
+; Like Star Citizen's "Input Mix": 1 = head only, 0 = eyes only, 0.5 = half each.
+input_mix=0.5
+; Like "Camera Boost": extra head sensitivity when your eyes and head go the same way (1 = up to double).
+camera_boost=1.0
+; How far from the screen centre (0..1) you must look before boost starts.
+camera_boost_deadzone=0.3
+; Like "Center Stabilization": 0..1, a bigger steady zone in the middle.
+center_stabilization=0.4
+; Like "Auto Center": slowly re-learns where "straight ahead" is.
+auto_center=1
+auto_center_time=20
+
 ; ---- Head tracking (turn your head, the camera turns more) ----------------
 head_tracking=1
 ; Degrees of head turn that give the full camera turn.
 head_range_yaw=25
 head_range_pitch=15
-; Biggest camera turn (degrees) from head movement.
-max_yaw=90
-max_pitch=35
-head_deadzone=1.5
+; Biggest camera turn (degrees).
+max_yaw=120
+max_pitch=50
+head_deadzone=1.0
 ; 1 = straight line. Higher = calmer near the middle, faster near the edge.
 curve=1.4
 invert_yaw=0
 invert_pitch=0
 
-; ---- Eye tracking (look at the screen edge, the view drifts that way) -----
+; ---- Eye tracking ---------------------------------------------------------------
 eye_tracking=1
-; Middle part of the screen (0..1) where your eyes do nothing.
+; Classic style only: middle part of the screen (0..1) where your eyes do nothing,
+; and how far the edge nudge turns the camera.
 eye_deadzone=0.55
 eye_max_yaw=15
 eye_max_pitch=8
 
 ; ---- Smoothing (seconds; higher = smoother, lower = snappier) --------------
 head_smoothing=0.07
-eye_smoothing=0.30
+; eye_smoothing is like Star Citizen's "Gaze Responsiveness" (lower = more responsive)
+eye_smoothing=0.20
 return_time=0.35
 
 ; ---- Tracker ----------------------------------------------------------------

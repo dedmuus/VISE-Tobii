@@ -85,25 +85,25 @@ int main()
     for (int i = 0; i < 40; ++i) { tfp_test_push(3.0f, 0.0f, false, 0, 0); run(1.0 / 60.0); }
     CHECK(std::fabs(deg(game.rel_h)) < 0.5f);
 
-    // Turn head 25 deg left of centre: camera should end ~90 deg left (+heading).
+    // Turn head 25 deg left of centre (no eye data): camera should end ~120 deg left (+heading).
     for (int i = 0; i < 90; ++i) { tfp_test_push(28.0f, 0.0f, false, 0, 0); run(1.0 / 60.0); }
     std::printf("head left: rel heading %.1f deg\n", deg(game.rel_h));
-    CHECK(deg(game.rel_h) > 85.0f && deg(game.rel_h) < 91.0f);
+    CHECK(deg(game.rel_h) > 115.0f && deg(game.rel_h) < 121.0f);
 
     // Player moves the mouse 10 deg right meanwhile -- our offset must ride on top, not erase it.
     game.rel_h -= 10.0f / 57.2957795f;
     for (int i = 0; i < 30; ++i) { tfp_test_push(28.0f, 0.0f, false, 0, 0); run(1.0 / 60.0); }
-    CHECK(std::fabs(deg(game.rel_h) - 80.0f) < 1.5f);
+    CHECK(std::fabs(deg(game.rel_h) - 110.0f) < 1.5f);
 
     // Head back to centre: offset returns, mouse change stays.
     for (int i = 0; i < 90; ++i) { tfp_test_push(3.0f, 0.0f, false, 0, 0); run(1.0 / 60.0); }
     std::printf("head centre: rel heading %.1f deg\n", deg(game.rel_h));
     CHECK(std::fabs(deg(game.rel_h) + 10.0f) < 1.0f);
 
-    // Eyes at the right edge turn the view right.
+    // Eyes at the right edge (head centred) turn the view right by half the max angle.
     for (int i = 0; i < 120; ++i) { tfp_test_push(3.0f, 0.0f, true, 1.0f, 0.5f); run(1.0 / 60.0); }
     std::printf("gaze right: rel heading %.1f deg\n", deg(game.rel_h));
-    CHECK(deg(game.rel_h) < -22.0f);
+    CHECK(deg(game.rel_h) < -65.0f && deg(game.rel_h) > -71.0f);
 
     // Eyes back to the middle.
     for (int i = 0; i < 120; ++i) { tfp_test_push(3.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
@@ -129,7 +129,7 @@ int main()
 
     // Aiming eases back to centre too.
     for (int i = 0; i < 60; ++i) { tfp_test_push(28.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
-    CHECK(tfp_test_applied_yaw() > 80.0f);
+    CHECK(tfp_test_applied_yaw() > 55.0f);  // head full turn, eyes centred = half of 120
     game.aiming = true;
     for (int i = 0; i < 120; ++i) { tfp_test_push(28.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
     CHECK(std::fabs(tfp_test_applied_yaw()) < 0.01f);

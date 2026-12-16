@@ -1,14 +1,16 @@
 # Tobii First Person for VISE
 
 Look around in GTA VI's first-person view with a **Tobii eye tracker** (Eye Tracker 5 or 4C).
-Turn your head a little and the camera turns further, like Tobii's "Extended View" in other games.
-Glance at the edge of the screen and the view drifts that way. Look back at the middle and it comes back.
+The default look style works like Star Citizen's Tobii look: your head and your eyes are blended
+(half each by default), looking toward the edge in the same direction you turn your head boosts the turn,
+small movements in the middle are ignored, and "straight ahead" slowly re-learns itself.
+Look back at the middle and the view comes back.
 
 It works with the **First-Person View** in the [VISE](https://github.com/letilav0/VISE) menu,
 both the native mode and the "Scripted Eye Cam" mode. Your mouse or controller still works as normal;
 the head movement is added on top.
 
-> **Status: first test version (0.1.0).** It has passed offline tests but has not been tried in the game yet.
+> **Status: test version (0.2.0).** It has passed offline tests but has not been tried in the game yet.
 
 ## What you need
 
@@ -42,11 +44,17 @@ The most useful ones:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `max_yaw` | 90 | How far (degrees) the camera can turn left/right from head movement |
+| `look_style` | starcitizen | `classic` = head look, eyes only nudge at the screen edges |
+| `input_mix` | 0.5 | Like Star Citizen's Input Mix: 1 = head only, 0 = eyes only |
+| `camera_boost` | 1.0 | Extra head sensitivity when eyes and head go the same way (0 = off) |
+| `center_stabilization` | 0.4 | Bigger steady zone in the middle (0..1) |
+| `auto_center` | 1 | Slowly re-learns where straight ahead is |
+| `max_yaw` | 120 | How far (degrees) the camera can turn left/right |
 | `head_range_yaw` | 25 | How far you turn your head for that full turn. Lower = more sensitive |
-| `max_pitch` / `head_range_pitch` | 35 / 15 | The same for up/down |
+| `max_pitch` / `head_range_pitch` | 50 / 15 | The same for up/down |
 | `curve` | 1.4 | Higher = calmer near the middle, faster near the edge |
-| `eye_tracking` | 1 | 0 = head only, no drifting from eye movement |
+| `eye_tracking` | 1 | 0 = head only |
+| `eye_smoothing` | 0.20 | Like Gaze Responsiveness: lower = more responsive |
 | `head_smoothing` | 0.07 | Higher = smoother but slower |
 | `in_vehicles` | 1 | 0 = off while driving |
 | `pause_while_aiming` | 1 | View eases back to centre while you aim |

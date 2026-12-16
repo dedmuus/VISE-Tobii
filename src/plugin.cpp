@@ -42,7 +42,7 @@
 namespace {
 
 constexpr const char* kName = "tobii-first-person";
-constexpr const char* kVersion = "0.1.0";
+constexpr const char* kVersion = "0.2.0";
 constexpr float kPi = 3.14159265358979f;
 constexpr float kDegToRad = kPi / 180.0f;
 
@@ -312,8 +312,21 @@ void VISE_CALL on_tick(void*, double dt_d)
         const auto& L = g->cfg.look;
         tfp::Offset head_t{}, gaze_t{};
         if (g->active && !g->calibrating) {
-            head_t = tfp::head_offset(head, g->centre, L);
-            gaze_t = tfp::gaze_offset(gaze, L);
+            tfp::auto_center(g->centre, head, dt, L);
+            if (L.sc_style) {
+                // Head and eyes are blended into one target; smooth the eye part separately
+                // so the eye responsiveness setting still applies.
+                const tfp::Offset both = tfp::sc_offset(head, g->centre, gaze, L);
+                // Eye share = what gaze alone gives (full range) times its weight in the mix.
+                const bool head_in = head.valid && L.head_enabled;
+                const tfp::Offset e = head_in ? tfp::sc_offset(tfp::HeadPose{}, g->centre, gaze, L) : tfp::Offset{};
+                const float mixw = head_in ? (1.0f - L.input_mix) : 0.0f;
+                gaze_t = {e.yaw * mixw, e.pitch * mixw};
+                head_t = {both.yaw - gaze_t.yaw, both.pitch - gaze_t.pitch};
+            } else {
+                head_t = tfp::head_offset(head, g->centre, L);
+                gaze_t = tfp::gaze_offset(gaze, L);
+            }
         }
         const float head_tc = (g->active && head.valid) ? L.head_smoothing_s : L.return_time_s;
         const float gaze_tc = (g->active && gaze.valid) ? L.gaze_smoothing_s : L.return_time_s;

@@ -53,6 +53,38 @@ int main()
     CHECK(approach(3.0f, 7.0f, 0.016f, 0.0f) == 7.0f);
     CHECK(near(wrap180(190.0f), -170.0f));
 
+    // Star Citizen style blend
+    {
+        LookSettings sc{};
+        HeadPose c0{true, 0.0f, 0.0f};
+        Gaze mid{true, 0.5f, 0.5f}, right{true, 1.0f, 0.5f}, left{true, 0.0f, 0.5f};
+        // Head only at full turn, eyes centred: half the max angle (mix 0.5)
+        CHECK(near(sc_offset(HeadPose{true, 25.0f, 0.0f}, c0, mid, sc).yaw, 60.0f));
+        // Eyes at right edge, head centred: half the max angle to the right
+        CHECK(near(sc_offset(HeadPose{true, 0.0f, 0.0f}, c0, right, sc).yaw, -60.0f));
+        // No eye data: head gets the full range
+        CHECK(near(sc_offset(HeadPose{true, 25.0f, 0.0f}, c0, Gaze{}, sc).yaw, 120.0f));
+        // No head data: eyes get the full range
+        CHECK(near(sc_offset(HeadPose{}, c0, left, sc).yaw, 120.0f));
+        // Camera boost: head half-turned left + eyes at the left edge > without boost
+        LookSettings nb = sc; nb.camera_boost = 0.0f;
+        const float boosted = sc_offset(HeadPose{true, 12.0f, 0.0f}, c0, left, sc).yaw;
+        const float plain = sc_offset(HeadPose{true, 12.0f, 0.0f}, c0, left, nb).yaw;
+        CHECK(boosted > plain + 5.0f);
+        // Boost does not apply when eyes go the other way
+        CHECK(near(sc_offset(HeadPose{true, 12.0f, 0.0f}, c0, right, sc).yaw,
+                   sc_offset(HeadPose{true, 12.0f, 0.0f}, c0, right, nb).yaw));
+        // Centre stabilisation: small head wobble does nothing
+        CHECK(sc_offset(HeadPose{true, 2.0f, 1.0f}, c0, mid, sc).yaw == 0.0f);
+        // Auto centre creeps toward the head when near the middle, not when far
+        HeadPose cc{true, 0.0f, 0.0f};
+        for (int i = 0; i < 600; ++i) auto_center(cc, HeadPose{true, 3.0f, 0.0f}, 0.1f, sc);
+        CHECK(cc.yaw > 2.0f);
+        HeadPose cf{true, 0.0f, 0.0f};
+        for (int i = 0; i < 600; ++i) auto_center(cf, HeadPose{true, 20.0f, 0.0f}, 0.1f, sc);
+        CHECK(cf.yaw == 0.0f);
+    }
+
     // Calibration
     CentreCalibrator c;
     c.add(HeadPose{true, 1.0f, 2.0f});
@@ -64,7 +96,7 @@ int main()
     Config cfg{};
     parse_config(default_config_text(), cfg);
     CHECK(cfg.enabled && cfg.activate == "first_person" && cfg.toggle_key == 0x23 && cfg.recenter_key == 0x24);
-    CHECK(near(cfg.look.max_yaw_deg, 90.0f) && cfg.tracker.opentrack_port == 4242 && cfg.tracker.source == "auto");
+    CHECK(cfg.look.sc_style && near(cfg.look.max_yaw_deg, 120.0f) && cfg.tracker.opentrack_port == 4242 && cfg.tracker.source == "auto");
     parse_config("toggle_key = F8 ; comment\nmax_yaw=500\neye_tracking=off\nsource=opentrack\nactivate=bogus\n", cfg);
     CHECK(cfg.toggle_key == 0x77);
     CHECK(near(cfg.look.max_yaw_deg, 170.0f));
