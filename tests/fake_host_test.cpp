@@ -14,6 +14,7 @@ extern "C" void vise_plugin_shutdown(const vise_host_api_v1*);
 extern "C" void tfp_test_push(float yaw, float pitch, bool gaze, float gx, float gy);
 extern "C" float tfp_test_applied_yaw();
 extern "C" void tfp_test_set_mouse(void (*fn)(long, long));
+extern "C" void tfp_test_set_stick(float v);
 
 namespace C = vise::natives::CAMERA;
 namespace {
@@ -30,11 +31,12 @@ struct Game {
     float deg_per_count = 0.05f;
     float mouse_look_now = 0.0f, mouse_look_next = 0.0f;   // our own mouse moves show up as look input   // mouse: 20 counts per degree (the mod starts by guessing 8)
 } game;
+float pending_h = 0.0f, pending_p = 0.0f;   // the car camera eases mouse look in over a few frames
 void fake_mouse(long mx, long my)
 {
     // mouse right = turn right = heading goes down; mouse down = look down
-    game.rel_h -= static_cast<float>(mx) * game.deg_per_count * 0.0174533f;
-    game.rel_p -= static_cast<float>(my) * game.deg_per_count * 0.0174533f;
+    pending_h -= static_cast<float>(mx) * game.deg_per_count * 0.0174533f;
+    pending_p -= static_cast<float>(my) * game.deg_per_count * 0.0174533f;
     game.mouse_look_next = std::fmin(1.0f, static_cast<float>(std::labs(mx) + std::labs(my)) / 40.0f);
 }
 vise_tick_fn tick_fn = nullptr;
@@ -88,6 +90,9 @@ void run(double seconds)
 {
     for (double t = 0; t < seconds; t += 1.0 / 60.0) {
         game.mouse_look_now = game.mouse_look_next;
+        const float eh = pending_h * 0.35f, ep = pending_p * 0.35f;   // camera catches up with the mouse
+        game.rel_h += eh; pending_h -= eh;
+        game.rel_p += ep; pending_p -= ep;
         game.mouse_look_next = 0.0f;
         tick_fn(tick_user, 1.0 / 60.0);
     }
@@ -229,6 +234,27 @@ int main()
     CHECK(behind == 0);
     CHECK(worst < 2.5f);
     CHECK(peak > 30.0f);
+    // Looking into a corner: head turns slowly and steadily one way, then back.
+    // The camera must follow without stop-go (no reversals, no stalls).
+    {
+        int reversals = 0, stalls = 0;
+        float pv = 0.0f, pr = game.rel_h;
+        for (int i = 0; i < 240; ++i) {
+            const float t = static_cast<float>(i) / 240.0f;
+            tfp_test_push(3.0f + 20.0f * t, 0.0f, true, 0.5f, 0.5f);
+            run(1.0 / 60.0);
+            const float vel = deg(game.rel_h - pr);
+            pr = game.rel_h;
+            if (i > 30) {
+                if (vel * pv < -0.0001f && std::fabs(vel) + std::fabs(pv) > 0.1f) { ++reversals; std::printf("  flip at %d: %.3f -> %.3f\n", i, pv, vel); }
+                if (std::fabs(vel) < 0.02f) ++stalls;
+            }
+            pv = vel;
+        }
+        std::printf("car corner look: %d direction flips, %d stalled frames\n", reversals, stalls);
+        CHECK(reversals == 0);
+        CHECK(stalls < 10);
+    }
     // Head back to the middle: the camera comes back to where it was.
     for (int i = 0; i < 240; ++i) { tfp_test_push(3.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
     std::printf("car: head back to middle, camera %.1f deg (seated %.1f)\n", deg(game.rel_h), seated);
@@ -247,6 +273,23 @@ int main()
     std::printf("car after stick: head look moves camera %.1f deg\n", deg(game.rel_h - before_head));
     CHECK(deg(game.rel_h - before_head) > 20.0f);
     CHECK(game.vehicle_cuts == 0);
+    // Same with a controller the mod can read (DualSense): the right stick is the signal,
+    // our own mouse moves never count as "you are turning".
+    tfp_test_set_stick(0.0f);
+    for (int i = 0; i < 120; ++i) { tfp_test_push(3.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
+    const float pad_rest = game.rel_h;
+    for (int i = 0; i < 120; ++i) { tfp_test_push(25.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
+    std::printf("car (pad): head look moves camera %.1f deg\n", deg(game.rel_h - pad_rest));
+    CHECK(deg(game.rel_h - pad_rest) > 20.0f);
+    tfp_test_set_stick(0.8f);
+    game.look_input = 0.8f;
+    for (int i = 0; i < 30; ++i) { game.rel_h -= 0.02f; tfp_test_push(25.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
+    tfp_test_set_stick(0.0f);
+    game.look_input = 0.0f;
+    const float pad_after = game.rel_h;
+    for (int i = 0; i < 90; ++i) { tfp_test_push(25.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
+    std::printf("car (pad): after stick, camera drifted %.2f deg with head still\n", deg(game.rel_h - pad_after));
+    CHECK(std::fabs(deg(game.rel_h - pad_after)) < 1.5f);
     game.in_vehicle = false;
     for (int i = 0; i < 60; ++i) { tfp_test_push(3.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
 

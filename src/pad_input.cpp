@@ -13,6 +13,7 @@ extern "C" {
 #include <xinput.h>
 
 #include <chrono>
+#include <cmath>
 #include <string>
 #include <vector>
 #endif
@@ -104,6 +105,28 @@ HANDLE open_sony(bool* dualsense)
     return found;
 }
 
+int stick_amount(unsigned char x, unsigned char y)
+{
+    const float dx = (static_cast<float>(x) - 128.0f) / 127.0f, dy = (static_cast<float>(y) - 128.0f) / 127.0f;
+    const float m = std::fmin(1.0f, std::sqrt(dx * dx + dy * dy));
+    return static_cast<int>(m * 1000.0f);
+}
+
+// Right stick from a Sony report (same layouts as below), or -1.
+int parse_sony_rs(const unsigned char* r, DWORD n, bool dualsense)
+{
+    if (n < 10) return -1;
+    if (dualsense) {
+        if (r[0] == 0x01 && n >= 64) return stick_amount(r[3], r[4]);
+        if (r[0] == 0x31 && n >= 12) return stick_amount(r[4], r[5]);
+        if (r[0] == 0x01) return stick_amount(r[3], r[4]);
+        return -1;
+    }
+    if (r[0] == 0x01) return stick_amount(r[3], r[4]);
+    if (r[0] == 0x11) return stick_amount(r[5], r[6]);
+    return -1;
+}
+
 unsigned parse_sony(const unsigned char* r, DWORD n, bool dualsense)
 {
     if (n < 10) return 0;
@@ -162,13 +185,31 @@ void PadReader::hid_loop()
                 if (!GetOverlappedResult(h, &ov, &got, FALSE)) break;
             }
             ds_bits_ = parse_sony(rep, got, dualsense);
+            const int rs = parse_sony_rs(rep, got, dualsense);
+            if (rs >= 0) ds_rs_ = rs;
         }
         CancelIo(h);
         CloseHandle(ov.hEvent);
         CloseHandle(h);
         ds_bits_ = 0;
+        ds_rs_ = 0;
         next_try = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     }
+}
+
+float PadReader::right_stick()
+{
+    float m = static_cast<float>(ds_rs_.load()) / 1000.0f;
+    if (auto get = xinput()) {
+        for (DWORD i = 0; i < 4; ++i) {
+            XINPUT_STATE st{};
+            if (get(i, &st) != ERROR_SUCCESS) continue;
+            xi_seen_ = true;
+            const float x = st.Gamepad.sThumbRX / 32767.0f, y = st.Gamepad.sThumbRY / 32767.0f;
+            m = std::fmax(m, std::fmin(1.0f, std::sqrt(x * x + y * y)));
+        }
+    }
+    return m;
 }
 
 MenuButtons PadReader::poll()
@@ -196,6 +237,7 @@ MenuButtons PadReader::poll()
 void PadReader::start() {}
 void PadReader::stop() {}
 void PadReader::hid_loop() {}
+float PadReader::right_stick() { return static_cast<float>(ds_rs_.load()) / 1000.0f; }
 MenuButtons PadReader::poll() { return unpack(ds_bits_.load()); }
 
 #endif

@@ -48,7 +48,7 @@
 namespace {
 
 constexpr const char* kName = "tobii-first-person";
-constexpr const char* kVersion = "0.4.3-test";
+constexpr const char* kVersion = "0.4.4-test";
 constexpr float kPi = 3.14159265358979f;
 constexpr float kDegToRad = kPi / 180.0f;
 
@@ -320,6 +320,8 @@ float player_look_input(const vise::game::NativeInvoker& inv)
 // The stick always works; after using it the look fades back in. If the camera
 // ever ends up far from where we expect, we stop for a moment and test again,
 // never for good.
+tfp::PadReader g_pads;                  // controllers: right stick in cars, buttons in the settings page
+
 enum class VehMode { Settle, Probe, Add, Absolute, Unknown, Cooldown, Mouse };
 struct VehicleCam {
     VehMode mode = VehMode::Settle;
@@ -340,6 +342,8 @@ struct VehicleCam {
     float sent_y = 0.0f, seen_y = 0.0f, sent_p = 0.0f, seen_p = 0.0f, cal_t = 0.0f;
     int dead = 0;
     float last_dyaw = 0.0f, player_hold = 0.0f;
+    int against = 0;
+    tfp::Offset prev_want{};
     int quiet_frames = 100;
 };
 VehicleCam g_vc;
@@ -379,22 +383,28 @@ void vehicle_stage(VehMode m)
 
 void vehicle_mouse(const vise::game::NativeInvoker& inv, const tfp::Offset& want, float dt, float h, float p)
 {
-    // Closed loop: the camera should sit at base + your head look, where base is
-    // wherever you (or the stick) left it. We steer toward that with small mouse
-    // moves, so a wrong mouse speed only changes how fast we get there, never where.
+    // The camera should sit at base + your head look, where base is wherever you
+    // (or the stick) left it. Two parts, so it moves as smoothly as your head:
+    //  - every frame, the CHANGE in your head look goes straight out as mouse moves;
+    //  - a slow, gentle correction fixes any small difference that builds up.
+    // (In-game logs: the car camera eases its mouse look a little, so chasing the
+    // camera hard every frame overshot and stuttered.)
     auto& v = g_vc;
     const float moved_h = tfp::wrap180(h - v.prev_h), moved_p = p - v.prev_p;
     v.prev_h = h;
     v.prev_p = p;
-    // Are YOU turning the camera? Our own mouse moves also show up as look input,
-    // so: look input counts only when we have not just moved the mouse, and a camera
-    // move much bigger (or the other way) than ours also means the stick/mouse.
-    const bool idle_us = v.quiet_frames >= 3;
-    const float ours = std::fabs(v.last_dyaw);
-    const bool same_way = moved_h * v.last_dyaw > 0.0f;
-    const bool player = (idle_us && player_look_input(inv) > g->cfg.look_input_threshold) ||
-                        (!same_way && std::fabs(moved_h) > 1.0f + ours) ||
-                        std::fabs(moved_h) > 2.0f + 5.0f * ours;
+    // Are YOU turning the camera? With a controller we read its right stick directly.
+    // Without one: look input while we are not moving the mouse, or the camera going
+    // the other way from us, hard, two frames running.
+    bool player;
+    if (g_pads.seen()) {
+        player = g_pads.right_stick() > 0.20f ||
+                 (v.quiet_frames >= 3 && player_look_input(inv) > g->cfg.look_input_threshold && g_pads.right_stick() < 0.05f);
+    } else {
+        const bool against = moved_h * v.last_dyaw < 0.0f && std::fabs(moved_h) > 3.0f + 2.0f * std::fabs(v.last_dyaw);
+        v.against = against ? v.against + 1 : 0;
+        player = (v.quiet_frames >= 3 && player_look_input(inv) > g->cfg.look_input_threshold) || v.against >= 2;
+    }
     v.player_hold = player ? g->cfg.look_hold_s : std::max(0.0f, v.player_hold - dt);
     const bool hold = v.player_hold > 0.0f;
     v.last_dyaw = 0.0f;
@@ -403,6 +413,7 @@ void vehicle_mouse(const vise::game::NativeInvoker& inv, const tfp::Offset& want
         // Your stick turns the camera: that becomes the new base. Nothing jumps after.
         v.applied_yaw = tfp::wrap180(h - want.yaw);     // base heading
         v.applied_pitch = p - want.pitch;                // base pitch
+        v.prev_want = want;
         v.resume = hold ? 0.0f : std::max(v.resume, 0.0f);
         v.sent_y = v.seen_y = v.sent_p = v.seen_p = v.cal_t = 0.0f;
         return;
@@ -411,17 +422,26 @@ void vehicle_mouse(const vise::game::NativeInvoker& inv, const tfp::Offset& want
     v.seen_p += moved_p;
     v.resume = std::min(1.0f, v.resume + dt / std::max(g->cfg.resume_time_s, 0.05f));
     const float lim = g->cfg.vehicle_max_yaw + 10.0f;
+    // 1) your head's change this frame
+    float dyaw = tfp::wrap180(want.yaw - v.prev_want.yaw);
+    float dpitch = want.pitch - v.prev_want.pitch;
+    v.prev_want = want;
+    // 2) slow correction toward base + head look (about a third of a second, no stepping)
     const float target_h = tfp::clampf(tfp::wrap180(v.applied_yaw + want.yaw), -lim, lim);
     const float target_p = tfp::clampf(v.applied_pitch + want.pitch, -60.0f, 60.0f);
-    float dyaw = tfp::wrap180(target_h - h);
-    float dpitch = target_p - p;
-    if (std::fabs(dyaw) < 0.15f) dyaw = 0.0f;           // close enough: don't twitch
-    if (std::fabs(dpitch) < 0.15f) dpitch = 0.0f;
-    const float fade = tfp::smoothstep01(v.resume);
-    const float max_move = g->cfg.max_speed_deg_s * std::max(fade, 0.05f) * dt;
-    dyaw = tfp::clampf(dyaw * 0.45f, -max_move, max_move);
-    dpitch = tfp::clampf(dpitch * 0.45f, -max_move, max_move);
-    if (dyaw != 0.0f || dpitch != 0.0f) {
+    const float err_h = tfp::wrap180(target_h - (h + dyaw)), err_p = target_p - (p + dpitch);
+    const float k = (1.0f - std::exp(-dt / 0.35f)) * tfp::smoothstep01(v.resume);
+    const auto soft = [](float e) {                    // ignore the first degree, ease in after
+        const float a = std::fabs(e);
+        return a < 1.0f ? 0.0f : (e > 0 ? 1.0f : -1.0f) * (a - 1.0f);
+    };
+    dyaw += soft(err_h) * k;
+    dpitch += soft(err_p) * k;
+    if ((h + dyaw > lim && dyaw > 0.0f) || (h + dyaw < -lim && dyaw < 0.0f)) dyaw = 0.0f;
+    const float max_move = g->cfg.max_speed_deg_s * dt;
+    dyaw = tfp::clampf(dyaw, -max_move, max_move);
+    dpitch = tfp::clampf(dpitch, -max_move, max_move);
+    if (std::fabs(dyaw) > 0.001f || std::fabs(dpitch) > 0.001f) {
         send_mouse_deg(dyaw, dpitch, v.cx, v.cy);
         v.last_dyaw = dyaw;
         v.quiet_frames = 0;
@@ -430,13 +450,13 @@ void vehicle_mouse(const vise::game::NativeInvoker& inv, const tfp::Offset& want
     }
     // Learn how far one mouse count turns this camera (and which way).
     v.cal_t += dt;
-    if (v.cal_t < 0.5f) return;
+    if (v.cal_t < 1.0f) return;
     const auto learn = [](float sent, float seen, float& c, const char* axis) {
-        if (std::fabs(sent) < 8.0f) return 0;            // only big moves: the car's own swing is noise
+        if (std::fabs(sent) < 10.0f) return 0;           // only big moves: the car's own swing is noise
         const float r = seen / sent;                     // 1 = just right
         if (r < -0.4f) { c = -c; logf("vehicle: mouse %s was backwards, flipped", axis); return 1; }
         if (std::fabs(r) < 0.03f) return -1;            // camera did not move
-        const float k = tfp::clampf(1.0f / r, 0.5f, 3.0f);
+        const float k = tfp::clampf(std::sqrt(1.0f / r), 0.8f, 1.25f);   // small, steady steps
         c = (c < 0 ? -1.0f : 1.0f) * tfp::clampf(std::fabs(c) * k, 0.5f, 400.0f);
         return 1;
     };
@@ -667,7 +687,6 @@ struct SettingsMenu {
     std::atomic<int> accept_req{0}, back_req{0};
     std::atomic<bool> open_req{false};
     tfp::MenuCursor cursor;
-    tfp::PadReader pads;
     tfp::MenuButtons prev{};
     float repeat = 0.0f;
     double last_accept = -10.0;
@@ -832,7 +851,6 @@ void menu_close(bool restore_focus)
     auto& m = *g_menu;
     if (!m.open) return;
     m.open = false;
-    m.pads.stop();
     if (m.have_pause && vise_handle_valid(m.entry)) {
         if (!restore_focus || m.pause.restore(g->host.get()->ctx, m.entry) != VISE_OK)
             m.pause.set_active(g->host.get()->ctx, m.entry, 0);
@@ -882,7 +900,7 @@ void menu_tick(float dt, bool paused, bool focused)
         m.prev = {};
         m.prev.accept = m.prev.back = true;
         m.own_back_at = -1.0;
-        m.pads.start();
+        g_pads.start();
 #ifdef _WIN32
         if (!m.window_started) {
             HWND fg = GetForegroundWindow();
@@ -897,7 +915,7 @@ void menu_tick(float dt, bool paused, bool focused)
     if (m.have_pause && !paused) { menu_close(false); return; }   // game unpaused under us
 
     // Buttons: keyboard + pads (edges), with hold-to-repeat for up/down/left/right.
-    tfp::MenuButtons b = m.pads.poll();
+    tfp::MenuButtons b = g_pads.poll();
     if (focused) {
         b.up |= key_down(VK_UP) || key_down('W');
         b.down |= key_down(VK_DOWN) || key_down('S');
@@ -948,7 +966,7 @@ void menu_tick(float dt, bool paused, bool focused)
 void menu_shutdown()
 {
     if (!g_menu) return;
-    g_menu->pads.stop();
+    g_pads.stop();
     tfp::menu_window_stop();
     if (g_menu->have_pause && vise_handle_valid(g_menu->entry)) g_menu->pause.remove(g->host.get()->ctx, g_menu->entry);
     delete g_menu;
@@ -1071,15 +1089,15 @@ void VISE_CALL on_tick(void*, double dt_d)
             if (ctx != g_ctx) {
                 g_ctx = ctx;
                 logf("%s", ctx ? "entered a vehicle" : "on foot");
-                if (ctx) { g_trace_until = g_clock + 20.0; vehicle_reset(inv); }
+                if (ctx) { g_trace_until = g_clock + 20.0; vehicle_reset(inv); g_pads.start(); }
             }
         }
         if (g_clock < g_trace_until && g_clock >= g_trace_next) {
             g_trace_next = g_clock + 0.25;
-            logf("vehicle trace: cam rel %.1f/%.1f  mode %s added %.1f  want %.1f/%.1f  turning %d",
+            logf("vehicle trace: cam rel %.1f/%.1f  mode %s base %.1f  want %.1f/%.1f  turning %d/%d stick %.2f",
                  inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_HEADING) / kDegToRad,
                  inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_PITCH) / kDegToRad,
-                 veh_mode_name(g_vc.mode), g_vc.applied_yaw, want.yaw, want.pitch, hold ? 1 : 0);
+                 veh_mode_name(g_vc.mode), g_vc.applied_yaw, want.yaw, want.pitch, hold ? 1 : 0, g_vc.player_hold > 0.0f ? 1 : 0, g_pads.right_stick());
         }
 
         const bool veh_offset = g_ctx == 1 && g->cfg.method == "camera" && g->cfg.vehicle_offset_mode;
@@ -1213,4 +1231,5 @@ extern "C" void tfp_test_push(float yaw, float pitch, bool gaze, float gx, float
 }
 extern "C" float tfp_test_applied_yaw() { return g ? g->applied.yaw : 0.0f; }
 extern "C" void tfp_test_set_mouse(void (*fn)(long, long)) { g_test_mouse = fn; }
+extern "C" void tfp_test_set_stick(float v) { g_pads.test_set_right_stick(v); }
 #endif
