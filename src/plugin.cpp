@@ -46,7 +46,7 @@
 namespace {
 
 constexpr const char* kName = "tobii-first-person";
-constexpr const char* kVersion = "0.4.5-test";
+constexpr const char* kVersion = "0.4.0";
 constexpr float kPi = 3.14159265358979f;
 constexpr float kDegToRad = kPi / 180.0f;
 

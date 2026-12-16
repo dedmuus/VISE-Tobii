@@ -40,6 +40,14 @@ Your mouse and controller still work as normal.
   <img src="docs/images/look-mix.svg" alt="Head gives up to half the turn, eyes give up to half. Together up to 120 degrees each way. Look and turn the same way for a boost." width="100%">
 </p>
 
+### 🚗 In a car
+
+- The game's car camera does not take a camera angle from mods.
+- So in a car, the mod turns the view with **tiny mouse moves**, like you would.
+- It learns the right mouse speed by itself in the first few seconds.
+- Use the **stick** any time. Where you leave the view becomes the new middle.
+- A PlayStation or Xbox controller is read directly, so the mod knows when you use the stick.
+
 <br>
 
 ## 🎮 Works with
@@ -137,7 +145,7 @@ plugins\tobii-first-person\tobii-first-person.ini
 | `eye_settle_time` | `0.12` | Eyes must rest this long before the view follows. |
 | `in_vehicles` | `1` | `0` = off while driving. |
 | `vehicle_input_mix` | `0.8` | While driving: `1` = head only, `0` = eyes only. |
-| `vehicle_smoothing` | `2.0` | How much calmer it is while driving. |
+| `vehicle_smoothing` | `1.4` | How much smoother it is while driving. Higher = smoother. |
 | `pause_while_aiming` | `1` | View goes back to centre when you aim. |
 
 ### More settings
@@ -153,6 +161,7 @@ plugins\tobii-first-person\tobii-first-person.ini
 | `activate` | `first_person` | `always` = also in third person. |
 | `toggle_key` | `End` | Key for on / off. |
 | `recenter_key` | `Home` | Key for recentre. |
+| `vehicle_method` | `mouse` | How the view turns in cars. `camera` = old way. |
 
 <br>
 
@@ -183,7 +192,7 @@ plugins\tobii-first-person\tobii-first-person.log
 | :-- | :-- |
 | Log says **`not found`** | Install [opentrack](https://github.com/opentrack/opentrack/releases). It includes the Tobii file the mod needs. |
 | Log says **`not in first person`**, but you are | Set `activate=always` |
-| Camera acts up **in a car** | Drive for 20 seconds, then [send us the log](../../issues). It records a short camera trace each time you get in. |
+| Camera acts up **in a car** | Drive for 20 seconds, then [send us the log](../../issues). It records a short camera trace each time you get in. You can also try `vehicle_method=camera` in the settings file. |
 | Log says **`active`**, but the camera does not move | Set `camera_call=set`. Still nothing? Set `method=mouse`. |
 | Camera turns the **wrong way** | Set `invert_yaw=1` (or `invert_pitch=1`) |
 | Too **twitchy** | Raise `center_stabilization` or `eye_smoothing` |

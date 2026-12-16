@@ -32,7 +32,7 @@ struct Config {
     float vehicle_return_time_s = 1.2f;  // glide time back to forward + head look after using the stick
     float vehicle_input_mix = 0.8f;      // in vehicles: mostly head, a little eyes
     float vehicle_max_yaw = 100.0f;
-    float vehicle_smoothing = 1.0f;      // smoothing times are multiplied by this in vehicles
+    float vehicle_smoothing = 1.4f;      // smoothing times are multiplied by this in vehicles
     float max_camera_heading_rad = 2.6f; // don't steer a camera already pointing further back than this          // fade-in time after the player stops turning           // >0 = write a status line to the log every N seconds
     LookSettings look{};
     TrackerConfig tracker{};

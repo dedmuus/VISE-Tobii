@@ -141,7 +141,7 @@ in_vehicles=1
 vehicle_input_mix=0.8
 vehicle_max_yaw=100
 ; Smoothing is this many times calmer while driving.
-vehicle_smoothing=1.0
+vehicle_smoothing=1.4
 ; How the camera is turned in vehicles: mouse (small mouse moves, default) or camera.
 vehicle_method=mouse
 ; After you use the stick in a car, glide back to forward + head look over this many seconds.
