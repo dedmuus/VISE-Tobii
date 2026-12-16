@@ -86,7 +86,9 @@ The mod runs on **VISE**, so it works with the runners that VISE supports.
    | **Other runners** | The `plugins` folder next to the runner `.exe` |
 
 4. **Start** the game and load your save.
-5. Open the **VISE menu**. Turn on **First-Person View**.
+5. Turn on **First-Person View**:
+   - **VODKA:** press **F7**.
+   - **Other runners:** open the **VISE menu** and turn on **First-Person View**.
 6. **Look** at the middle of the screen for one second.
    The mod learns where "straight ahead" is.
 
@@ -98,6 +100,7 @@ That's it. 🎉
 
 | Key | What it does |
 | :-: | :-- |
+| **F7** (VODKA) | Turn **First-Person View** on / off |
 | **End** | Turn the mod **on / off** |
 | **Home** | **Recentre** (look at the middle first) |
 
@@ -178,6 +181,7 @@ plugins\tobii-first-person\tobii-first-person.log
 | :-- | :-- |
 | Log says **`not found`** | Install [opentrack](https://github.com/opentrack/opentrack/releases). It includes the Tobii file the mod needs. |
 | Log says **`not in first person`**, but you are | Set `activate=always` |
+| Log says **`look-around paused here`** in a car | That car's camera can't be steered yet. [Send us the log](../../issues). |
 | Log says **`active`**, but the camera does not move | Set `camera_call=set`. Still nothing? Set `method=mouse`. |
 | Camera turns the **wrong way** | Set `invert_yaw=1` (or `invert_pitch=1`) |
 | Too **twitchy** | Raise `center_stabilization` or `eye_smoothing` |

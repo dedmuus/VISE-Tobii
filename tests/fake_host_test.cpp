@@ -21,6 +21,7 @@ struct Game {
     int32_t timer = 1000;
     bool first_person = true, aiming = false, paused = false;
     float look_input = 0.0f;   // right stick / mouse look
+    bool in_vehicle = false;   // vehicle camera writes are off by 180 degrees (back seat bug)
     int cuts = 0;
 } game;
 vise_tick_fn tick_fn = nullptr;
@@ -46,6 +47,7 @@ vise_status_t VISE_CALL h_native(void*, uint64_t h, vise_native_ctx_v1* c)
     c->returns[0] = 0;
     if (h == vise::natives::MISC::GET_GAME_TIMER) { if (!game.paused) game.timer += 16; c->returns[0] = static_cast<uint64_t>(game.timer); }
     else if (h == vise::natives::PAD::GET_CONTROL_NORMAL || h == vise::natives::PAD::GET_CONTROL_UNBOUND_NORMAL) c->returns[0] = from_f32(game.look_input);
+    else if (h == vise::natives::PED::IS_PED_IN_ANY_VEHICLE) c->returns[0] = game.in_vehicle;
     else if (h == vise::natives::MISC::GET_FRAME_TIME) c->returns[0] = from_f32(game.paused ? 0.0f : 0.016f);
     else if (h == vise::natives::PLAYER::PLAYER_PED_ID) { c->return_count = 2; c->returns[0] = 42; c->returns[1] = 0; }
     else if (h == C::_IS_IN_FULL_FIRST_PERSON_MODE) c->returns[0] = game.first_person;
@@ -55,7 +57,9 @@ vise_status_t VISE_CALL h_native(void*, uint64_t h, vise_native_ctx_v1* c)
     else if (h == C::GET_GAMEPLAY_CAM_RELATIVE_PITCH) c->returns[0] = from_f32(game.rel_p);
     else if (h == C::_CUT_GAMEPLAY_CAM_TO_RELATIVE_HEADING_AND_PITCH) {
         CHECK(c->arg_count == 2);
-        game.rel_h = f32(c->args[0]); game.rel_p = f32(c->args[1]); ++game.cuts; c->return_count = 0;
+        float h2 = f32(c->args[0]);
+        if (game.in_vehicle) { h2 += 3.14159265f; if (h2 > 3.14159265f) h2 -= 6.2831853f; }
+        game.rel_h = h2; game.rel_p = f32(c->args[1]); ++game.cuts; c->return_count = 0;
     }
     return VISE_OK;
 }
@@ -167,6 +171,23 @@ int main()
     for (int i = 0; i < 60; ++i) { tfp_test_push(28.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
     std::printf("head still: %d camera moves\n", game.cuts - cuts3);
     CHECK(game.cuts - cuts3 <= 1);
+
+    // In a vehicle whose camera reads and writes against different references
+    // (writing "straight ahead" points at the back seat): the mod must notice
+    // and correct within a couple of frames, then steer normally.
+    for (int i = 0; i < 120; ++i) { tfp_test_push(3.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
+    game.in_vehicle = true;
+    game.rel_h = 0.0f;
+    int behind = 0;
+    for (int i = 0; i < 180; ++i) {
+        tfp_test_push(i < 60 ? 3.0f : 15.0f, 0.0f, true, 0.5f, 0.5f);
+        run(1.0 / 60.0);
+        if (std::fabs(deg(game.rel_h)) > 120.0f) ++behind;
+    }
+    std::printf("vehicle: %d frames looking backwards, final heading %.1f deg\n", behind, deg(game.rel_h));
+    CHECK(behind <= 2);
+    CHECK(deg(game.rel_h) > 12.0f && deg(game.rel_h) < 25.0f);   // head 12 deg left -> camera ~18 deg left
+    game.in_vehicle = false;
 
     vise_plugin_shutdown(&api);
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }
