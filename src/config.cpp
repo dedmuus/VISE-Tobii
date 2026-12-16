@@ -85,6 +85,9 @@ void parse_config(const std::string& text, Config& c)
         else if (k == "turn_input_threshold") c.look_input_threshold = to_float(v, c.look_input_threshold, 0.001f, 0.9f);
         else if (k == "turn_hold_time") c.look_hold_s = to_float(v, c.look_hold_s, 0, 3);
         else if (k == "min_step") c.min_step_deg = to_float(v, c.min_step_deg, 0, 5);
+        else if (k == "vehicle_input_mix") c.vehicle_input_mix = to_float(v, c.vehicle_input_mix, 0, 1);
+        else if (k == "vehicle_max_yaw") c.vehicle_max_yaw = to_float(v, c.vehicle_max_yaw, 0, 170);
+        else if (k == "vehicle_smoothing") c.vehicle_smoothing = to_float(v, c.vehicle_smoothing, 0.2f, 6);
         else if (k == "resume_time") c.resume_time_s = to_float(v, c.resume_time_s, 0, 5);
         else if (k == "eye_settle_time") c.look.gaze_fixation_s = to_float(v, c.look.gaze_fixation_s, 0, 1);
         else if (k == "eye_settle_area") c.look.gaze_fixation_radius = to_float(v, c.look.gaze_fixation_radius, 0.005f, 0.5f);
@@ -131,6 +134,11 @@ activate=first_person
 ; Also work with VISE's "Scripted Eye Cam" first-person mode.
 include_scripted_eye_cam=1
 in_vehicles=1
+; While driving: 1 = head only, 0 = eyes only (default mostly head).
+vehicle_input_mix=0.8
+vehicle_max_yaw=100
+; Smoothing is this many times calmer while driving.
+vehicle_smoothing=2.0
 ; Ease the view back to centre while you aim, so shots go where the crosshair is.
 pause_while_aiming=1
 only_when_game_focused=1

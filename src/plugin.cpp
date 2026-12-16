@@ -42,7 +42,7 @@
 namespace {
 
 constexpr const char* kName = "tobii-first-person";
-constexpr const char* kVersion = "0.3.1";
+constexpr const char* kVersion = "0.3.2";
 constexpr float kPi = 3.14159265358979f;
 constexpr float kDegToRad = kPi / 180.0f;
 
@@ -223,71 +223,19 @@ float wrap_pi(float a)
     return a - kPi;
 }
 
-// Some cameras (vehicles) read and write "relative heading" against different
-// references, e.g. writing 0 can point the camera at the back seat. After every
-// write we check next tick that the camera ended up where we asked, and learn
-// the difference (per context: on foot / in a vehicle).
-struct Basis {
-    float h = 0.0f, p = 0.0f;           // learned write correction (radians)
-    int fixes = 0;
-    double first_fix_clock = -1.0;
-    bool broken = false;                // gave up: camera cannot be steered here
-};
-
-struct CamCheck {
-    bool pending = false;
-    float want_h = 0.0f, want_p = 0.0f; // where we asked the camera to be (true frame)
-    int bad = 0;
-};
-
-Basis g_basis[2];                       // [0] on foot, [1] in a vehicle
-CamCheck g_check;
-int g_ctx = 0;
+int g_ctx = 0;                          // 0 on foot, 1 in a vehicle
 double g_clock = 0.0;
+double g_trace_until = 0.0;             // write a short camera trace to the log after entering a vehicle
+double g_trace_next = 0.0;
 
 void write_camera(const vise::game::NativeInvoker& inv, float th, float tp)
 {
-    const Basis& b = g_basis[g_ctx];
-    const float wh = wrap_pi(th - b.h);
-    const float wp = tfp::clampf(tp - b.p, -1.45f, 1.45f);
+    const float wh = wrap_pi(th);
+    const float wp = tfp::clampf(tp, -1.45f, 1.45f);
     if (g->cfg.camera_call == "set")
         inv.call<void>(N::CAMERA::_CAM_SET_GAMEPLAY_RELATIVE_HEADING_AND_PITCH, wh, wp, 1.0f);
     else
         inv.call<void>(N::CAMERA::_CUT_GAMEPLAY_CAM_TO_RELATIVE_HEADING_AND_PITCH, wh, wp);
-    g_check.pending = true;
-    g_check.want_h = th;
-    g_check.want_p = tp;
-}
-
-// Called each tick before any new write, while the player is not turning.
-void verify_camera(const vise::game::NativeInvoker& inv)
-{
-    if (!g_check.pending) return;
-    g_check.pending = false;
-    if (g->cfg.method != "camera" || g->cfg.camera_call != "cut") return;  // "set" eases, can't check per tick
-    const float h = inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_HEADING);
-    const float p = inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_PITCH);
-    if (!std::isfinite(h) || !std::isfinite(p)) return;
-    const float eh = wrap_pi(h - g_check.want_h);
-    const float ep = p - g_check.want_p;
-    Basis& b = g_basis[g_ctx];
-    if (std::fabs(eh) < 0.30f && std::fabs(ep) < 0.30f) { g_check.bad = 0; return; }
-    if (++g_check.bad < 1) return;
-    g_check.bad = 0;
-    // Learn the correction and put the camera where it should be right away.
-    b.h = wrap_pi(b.h + eh);
-    if (std::fabs(ep) >= 0.30f) b.p += ep;
-    if (b.first_fix_clock < 0.0 || g_clock - b.first_fix_clock > 10.0) { b.first_fix_clock = g_clock; b.fixes = 0; }
-    ++b.fixes;
-    logf("camera check (%s): asked heading %.1f, got %.1f; correcting by %.1f deg",
-         g_ctx ? "vehicle" : "on foot", g_check.want_h / kDegToRad, h / kDegToRad, b.h / kDegToRad);
-    if (b.fixes > 4) {
-        b.broken = true;
-        logf("camera check (%s): camera keeps moving on its own; look-around paused here", g_ctx ? "vehicle" : "on foot");
-        show_hint(g_ctx ? "Paused in this vehicle" : "Paused here");
-        return;
-    }
-    write_camera(inv, g_check.want_h, g_check.want_p);
 }
 
 // Moves the camera by (dyaw, dpitch) degrees.
@@ -302,6 +250,9 @@ void nudge_camera(const vise::game::NativeInvoker& inv, float dyaw, float dpitch
     const float p = inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_PITCH);
     if (!std::isfinite(h) || !std::isfinite(p)) return;
     // Both are radians in GTA VI 1.0.2.1 (VISE reverse-engineering notes).
+    // If the camera is already pointing far behind (the game's look-behind, or a
+    // vehicle camera swinging round), leave it alone instead of locking it there.
+    if (std::fabs(h) > g->cfg.max_camera_heading_rad && std::fabs(g->applied.yaw) < 90.0f) return;
     write_camera(inv, wrap_pi(h + dyaw * kDegToRad), p + dpitch * kDegToRad);
 }
 
@@ -412,7 +363,14 @@ void VISE_CALL on_tick(void*, double dt_d)
         }
         g->active = why.empty();
 
-        const auto& L = g->cfg.look;
+        tfp::LookSettings L = g->cfg.look;
+        if (g_ctx == 1) {
+            // Driving: calmer, mostly head. Your eyes are busy with the road.
+            L.input_mix = g->cfg.vehicle_input_mix;
+            L.max_yaw_deg = std::min(L.max_yaw_deg, g->cfg.vehicle_max_yaw);
+            L.head_smoothing_s *= g->cfg.vehicle_smoothing;
+            L.gaze_smoothing_s *= g->cfg.vehicle_smoothing;
+        }
         tfp::Offset head_t{}, gaze_t{};
         if (g->active && !g->calibrating) {
             tfp::auto_center(g->centre, head, dt, L);
@@ -458,17 +416,17 @@ void VISE_CALL on_tick(void*, double dt_d)
             const auto ped = inv.call<vise::NativeHandle>(N::PLAYER::PLAYER_PED_ID);
             const int ctx = (ped.valid() && inv.call<bool>(N::PED::IS_PED_IN_ANY_VEHICLE, ped, false)) ? 1 : 0;
             if (ctx != g_ctx) {
-                g_check.pending = false;
                 g_ctx = ctx;
-                g_basis[ctx] = Basis{};          // every new vehicle / getting out starts fresh
                 logf("%s", ctx ? "entered a vehicle" : "on foot");
+                if (ctx) g_trace_until = g_clock + 20.0;
             }
         }
-        if (!hold) verify_camera(inv);
-        else g_check.pending = false;            // the player moved the camera; nothing to check
-        if (g_basis[g_ctx].broken) {
-            // Give back what we added and stay off the camera in this context.
-            want = {};
+        if (g_clock < g_trace_until && g_clock >= g_trace_next) {
+            g_trace_next = g_clock + 0.25;
+            logf("vehicle trace: cam rel %.1f/%.1f  applied %.1f/%.1f  want %.1f/%.1f  turning %d",
+                 inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_HEADING) / kDegToRad,
+                 inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_PITCH) / kDegToRad,
+                 g->applied.yaw, g->applied.pitch, want.yaw, want.pitch, hold ? 1 : 0);
         }
 
         if (hold) {

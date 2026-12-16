@@ -58,7 +58,6 @@ vise_status_t VISE_CALL h_native(void*, uint64_t h, vise_native_ctx_v1* c)
     else if (h == C::_CUT_GAMEPLAY_CAM_TO_RELATIVE_HEADING_AND_PITCH) {
         CHECK(c->arg_count == 2);
         float h2 = f32(c->args[0]);
-        if (game.in_vehicle) { h2 += 3.14159265f; if (h2 > 3.14159265f) h2 -= 6.2831853f; }
         game.rel_h = h2; game.rel_p = f32(c->args[1]); ++game.cuts; c->return_count = 0;
     }
     return VISE_OK;
@@ -172,21 +171,32 @@ int main()
     std::printf("head still: %d camera moves\n", game.cuts - cuts3);
     CHECK(game.cuts - cuts3 <= 1);
 
-    // In a vehicle whose camera reads and writes against different references
-    // (writing "straight ahead" points at the back seat): the mod must notice
-    // and correct within a couple of frames, then steer normally.
+    // Driving: the car camera also swings on its own (follow lag). The mod must
+    // never lock the camera or push it to the back seat, and must not twitch.
     for (int i = 0; i < 120; ++i) { tfp_test_push(3.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
     game.in_vehicle = true;
     game.rel_h = 0.0f;
     int behind = 0;
-    for (int i = 0; i < 180; ++i) {
-        tfp_test_push(i < 60 ? 3.0f : 15.0f, 0.0f, true, 0.5f, 0.5f);
+    float worst = 0.0f, prev = game.rel_h;
+    for (int i = 0; i < 600; ++i) {
+        // the car's own camera drifts +-20 deg back and forth (turning corners)
+        const float t = static_cast<float>(i) / 60.0f;
+        const float drift = 0.35f * std::sin(t * 1.5f) * (1.0f / 60.0f) * 1.5f;
+        game.rel_h += drift;
+        tfp_test_push(3.0f + 10.0f * std::sin(t * 0.7f), 0.0f, true, 0.5f, 0.5f);
         run(1.0 / 60.0);
         if (std::fabs(deg(game.rel_h)) > 120.0f) ++behind;
+        worst = std::max(worst, std::fabs(deg(game.rel_h - prev) - deg(drift)));
+        prev = game.rel_h;
     }
-    std::printf("vehicle: %d frames looking backwards, final heading %.1f deg\n", behind, deg(game.rel_h));
-    CHECK(behind <= 2);
-    CHECK(deg(game.rel_h) > 12.0f && deg(game.rel_h) < 25.0f);   // head 12 deg left -> camera ~18 deg left
+    std::printf("driving: %d frames looking backwards, biggest jump %.2f deg/frame\n", behind, worst);
+    CHECK(behind == 0);
+    CHECK(worst < 1.5f);
+    // Game's look-behind: camera already far back -> the mod leaves it alone.
+    game.rel_h = 3.0f;
+    const int cuts4 = game.cuts;
+    for (int i = 0; i < 30; ++i) { tfp_test_push(20.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); game.rel_h = 3.0f; }
+    CHECK(game.cuts == cuts4);
     game.in_vehicle = false;
 
     vise_plugin_shutdown(&api);

@@ -26,7 +26,11 @@ struct Config {
     float look_hold_s = 0.25f;           // keep off the camera this long after the player turns
     float min_step_deg = 0.25f;          // ignore camera changes smaller than this
     float max_speed_deg_s = 360.0f;      // fastest the mod will turn the camera
-    float resume_time_s = 0.8f;          // fade-in time after the player stops turning           // >0 = write a status line to the log every N seconds
+    float resume_time_s = 0.8f;
+    float vehicle_input_mix = 0.8f;      // in vehicles: mostly head, a little eyes
+    float vehicle_max_yaw = 100.0f;
+    float vehicle_smoothing = 2.0f;      // smoothing times are multiplied by this in vehicles
+    float max_camera_heading_rad = 2.6f; // don't steer a camera already pointing further back than this          // fade-in time after the player stops turning           // >0 = write a status line to the log every N seconds
     LookSettings look{};
     TrackerConfig tracker{};
 };
