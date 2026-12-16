@@ -27,6 +27,8 @@ struct Config {
     float min_step_deg = 0.25f;          // ignore camera changes smaller than this
     float max_speed_deg_s = 360.0f;      // fastest the mod will turn the camera
     float resume_time_s = 0.8f;
+    bool vehicle_offset_mode = true;     // vehicles: write a look offset around the car's forward direction
+    float vehicle_return_time_s = 1.2f;  // glide time back to forward + head look after using the stick
     float vehicle_input_mix = 0.8f;      // in vehicles: mostly head, a little eyes
     float vehicle_max_yaw = 100.0f;
     float vehicle_smoothing = 2.0f;      // smoothing times are multiplied by this in vehicles

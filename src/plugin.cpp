@@ -42,7 +42,7 @@
 namespace {
 
 constexpr const char* kName = "tobii-first-person";
-constexpr const char* kVersion = "0.3.2";
+constexpr const char* kVersion = "0.4.0-test";
 constexpr float kPi = 3.14159265358979f;
 constexpr float kDegToRad = kPi / 180.0f;
 
@@ -285,6 +285,88 @@ float player_look_input(const vise::game::NativeInvoker& inv)
     return best;
 }
 
+// ---- Vehicles ------------------------------------------------------------
+// In vehicles the game's "relative heading" setter does not take the same
+// reference as the getter (reading, adding and writing back makes the camera
+// run away to the back seat). So in a vehicle we never read-modify-write:
+// the look is a smoothed offset around the car's forward direction, written
+// as-is. The stick still works: while you use it we keep off, and when you let
+// go we glide from where you left the camera back to forward + your head look.
+struct VehicleCam {
+    bool blending = false;
+    float from_h = 0.0f, from_p = 0.0f;   // degrees, where the blend starts
+    float t = 1.0f;                       // 0..1 blend progress
+    bool was_hold = false;
+    bool wrote = false;
+    float last_h = 0.0f, last_p = 0.0f;   // degrees we last wrote
+    float runaway = 0.0f;                 // seconds the camera has disagreed with us
+    bool paused = false;
+    bool idle_done = false;               // offset is back at zero and handed to the game
+};
+VehicleCam g_vc;
+
+void vehicle_reset(const vise::game::NativeInvoker& inv)
+{
+    g_vc = VehicleCam{};
+    // Start by gliding from wherever the camera is now.
+    const float h = inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_HEADING);
+    const float p = inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_PITCH);
+    g_vc.blending = true;
+    g_vc.t = 0.0f;
+    g_vc.from_h = std::isfinite(h) ? h / kDegToRad : 0.0f;
+    g_vc.from_p = std::isfinite(p) ? p / kDegToRad : 0.0f;
+}
+
+void drive_vehicle_camera(const vise::game::NativeInvoker& inv, const tfp::Offset& want, bool hold, float dt)
+{
+    if (g_vc.paused) return;
+    // Safety: if the camera keeps ending up far from what we wrote, stop steering here.
+    if (g_vc.wrote && !hold) {
+        const float h = inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_HEADING) / kDegToRad;
+        const float err = std::fabs(tfp::wrap180(h - g_vc.last_h));
+        g_vc.runaway = err > 35.0f ? g_vc.runaway + dt : std::max(0.0f, g_vc.runaway - dt * 0.5f);
+        if (g_vc.runaway > 0.15f) {
+            g_vc.paused = true;
+            logf("vehicle: camera does not follow (asked %.1f, got %.1f); look-around paused in this vehicle", g_vc.last_h, h);
+            show_hint("Paused in this vehicle");
+            return;
+        }
+    }
+    g_vc.wrote = false;
+    if (hold) {                     // the player is steering the camera
+        g_vc.was_hold = true;
+        g_vc.idle_done = false;
+        return;
+    }
+    if (g_vc.was_hold) {            // just let go: glide from here
+        g_vc.was_hold = false;
+        const float h = inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_HEADING);
+        const float p = inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_PITCH);
+        g_vc.from_h = std::isfinite(h) ? h / kDegToRad : 0.0f;
+        g_vc.from_p = std::isfinite(p) ? p / kDegToRad : 0.0f;
+        g_vc.t = 0.0f;
+        g_vc.blending = true;
+    }
+    // Inactive and already back at forward: hand the camera back to the game.
+    const bool zero = std::fabs(want.yaw) < 0.05f && std::fabs(want.pitch) < 0.05f;
+    if (!g->active && zero && !g_vc.blending) { g_vc.idle_done = true; return; }
+    if (g_vc.idle_done && zero) return;
+    g_vc.idle_done = false;
+
+    float th = want.yaw, tp = want.pitch;
+    if (g_vc.blending) {
+        g_vc.t = std::min(1.0f, g_vc.t + dt / std::max(g->cfg.vehicle_return_time_s, 0.05f));
+        const float k = tfp::smoothstep01(g_vc.t);
+        th = g_vc.from_h + tfp::wrap180(want.yaw - g_vc.from_h) * k;
+        tp = g_vc.from_p + (want.pitch - g_vc.from_p) * k;
+        if (g_vc.t >= 1.0f) g_vc.blending = false;
+    }
+    write_camera(inv, th * kDegToRad, tp * kDegToRad);
+    g_vc.wrote = true;
+    g_vc.last_h = th;
+    g_vc.last_p = tp;
+}
+
 // Why the look-around is off right now (empty = it should be on).
 std::string inactive_reason(const vise::game::NativeInvoker& inv, bool paused)
 {
@@ -418,44 +500,51 @@ void VISE_CALL on_tick(void*, double dt_d)
             if (ctx != g_ctx) {
                 g_ctx = ctx;
                 logf("%s", ctx ? "entered a vehicle" : "on foot");
-                if (ctx) g_trace_until = g_clock + 20.0;
+                if (ctx) { g_trace_until = g_clock + 20.0; vehicle_reset(inv); }
             }
         }
         if (g_clock < g_trace_until && g_clock >= g_trace_next) {
             g_trace_next = g_clock + 0.25;
-            logf("vehicle trace: cam rel %.1f/%.1f  applied %.1f/%.1f  want %.1f/%.1f  turning %d",
+            logf("vehicle trace: cam rel %.1f/%.1f  wrote %.1f/%.1f  want %.1f/%.1f  turning %d",
                  inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_HEADING) / kDegToRad,
                  inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_PITCH) / kDegToRad,
-                 g->applied.yaw, g->applied.pitch, want.yaw, want.pitch, hold ? 1 : 0);
+                 g_vc.last_h, g_vc.last_p, want.yaw, want.pitch, hold ? 1 : 0);
         }
 
-        if (hold) {
-            // While the player turns, soak up our own changes instead of saving them
-            // for later, so nothing jumps when they let go.
-            g->applied.yaw += want.yaw - g->prev_want.yaw;
-            g->applied.pitch += want.pitch - g->prev_want.pitch;
-            g->resume = 0.0f;
+        const bool veh_offset = g_ctx == 1 && g->cfg.method == "camera" && g->cfg.vehicle_offset_mode;
+        if (veh_offset) {
+            drive_vehicle_camera(inv, want, hold, dt);
+            g->applied = want;             // keeps on-foot state sane when getting out
+            g->prev_want = want;
         } else {
-            g->resume = std::min(1.0f, g->resume + dt / std::max(g->cfg.resume_time_s, 0.01f));
-        }
-        g->prev_want = want;
+            if (hold) {
+                // While the player turns, soak up our own changes instead of saving them
+                // for later, so nothing jumps when they let go.
+                g->applied.yaw += want.yaw - g->prev_want.yaw;
+                g->applied.pitch += want.pitch - g->prev_want.pitch;
+                g->resume = 0.0f;
+            } else {
+                g->resume = std::min(1.0f, g->resume + dt / std::max(g->cfg.resume_time_s, 0.01f));
+            }
+            g->prev_want = want;
 
-        float dyaw = want.yaw - g->applied.yaw;
-        float dpitch = want.pitch - g->applied.pitch;
-        // Only touch the camera for changes big enough to see, so tiny eye jitter does
-        // not move it every single frame.
-        const bool returning = !g->active && (std::fabs(dyaw) > 0.0f || std::fabs(dpitch) > 0.0f);
-        const float step = returning ? 0.0f : g->cfg.min_step_deg;
-        if (!hold && (std::fabs(dyaw) >= std::max(step, 0.01f) || std::fabs(dpitch) >= std::max(step, 0.01f))) {
-            // Limit the speed so a catch-up after holding is not a jump.
-            // ...and fade back in gently after the player stops turning.
-            const float fade = tfp::smoothstep01(g->resume);
-            const float max_move = g->cfg.max_speed_deg_s * std::max(fade, 0.02f) * dt;
-            dyaw = tfp::clampf(dyaw, -max_move, max_move);
-            dpitch = tfp::clampf(dpitch, -max_move, max_move);
-            nudge_camera(inv, dyaw, dpitch);
-            g->applied.yaw += dyaw;
-            g->applied.pitch += dpitch;
+            float dyaw = want.yaw - g->applied.yaw;
+            float dpitch = want.pitch - g->applied.pitch;
+            // Only touch the camera for changes big enough to see, so tiny eye jitter does
+            // not move it every single frame.
+            const bool returning = !g->active && (std::fabs(dyaw) > 0.0f || std::fabs(dpitch) > 0.0f);
+            const float step = returning ? 0.0f : g->cfg.min_step_deg;
+            if (!hold && (std::fabs(dyaw) >= std::max(step, 0.01f) || std::fabs(dpitch) >= std::max(step, 0.01f))) {
+                // Limit the speed so a catch-up after holding is not a jump.
+                // ...and fade back in gently after the player stops turning.
+                const float fade = tfp::smoothstep01(g->resume);
+                const float max_move = g->cfg.max_speed_deg_s * std::max(fade, 0.02f) * dt;
+                dyaw = tfp::clampf(dyaw, -max_move, max_move);
+                dpitch = tfp::clampf(dpitch, -max_move, max_move);
+                nudge_camera(inv, dyaw, dpitch);
+                g->applied.yaw += dyaw;
+                g->applied.pitch += dpitch;
+            }
         }
 
         if (g->cfg.debug_log_seconds > 0) {

@@ -85,6 +85,8 @@ void parse_config(const std::string& text, Config& c)
         else if (k == "turn_input_threshold") c.look_input_threshold = to_float(v, c.look_input_threshold, 0.001f, 0.9f);
         else if (k == "turn_hold_time") c.look_hold_s = to_float(v, c.look_hold_s, 0, 3);
         else if (k == "min_step") c.min_step_deg = to_float(v, c.min_step_deg, 0, 5);
+        else if (k == "vehicle_offset_mode") c.vehicle_offset_mode = to_bool(v, c.vehicle_offset_mode);
+        else if (k == "vehicle_return_time") c.vehicle_return_time_s = to_float(v, c.vehicle_return_time_s, 0.05f, 5);
         else if (k == "vehicle_input_mix") c.vehicle_input_mix = to_float(v, c.vehicle_input_mix, 0, 1);
         else if (k == "vehicle_max_yaw") c.vehicle_max_yaw = to_float(v, c.vehicle_max_yaw, 0, 170);
         else if (k == "vehicle_smoothing") c.vehicle_smoothing = to_float(v, c.vehicle_smoothing, 0.2f, 6);
@@ -139,6 +141,8 @@ vehicle_input_mix=0.8
 vehicle_max_yaw=100
 ; Smoothing is this many times calmer while driving.
 vehicle_smoothing=2.0
+; After you use the stick in a car, glide back to forward + head look over this many seconds.
+vehicle_return_time=1.2
 ; Ease the view back to centre while you aim, so shots go where the crosshair is.
 pause_while_aiming=1
 only_when_game_focused=1
