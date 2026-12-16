@@ -128,8 +128,7 @@ void parse_config(const std::string& text, Config& c)
 const char* default_config_text()
 {
     return R"(; Tobii First Person for VISE -- settings
-; Changes apply while you play: save this file, or use "Tobii Look Settings"
-; in the pause menu (VISE 0.5 or newer).
+; Changes apply while you play: just save this file.
 
 ; ---- On / off ----------------------------------------------------------
 enabled=1

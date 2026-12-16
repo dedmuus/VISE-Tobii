@@ -17,8 +17,6 @@
 
 #include "config.hpp"
 #include "pad_input.hpp"
-#include "settings_menu.hpp"
-#include "menu_window.hpp"
 #include "look_math.hpp"
 #include "trackers.hpp"
 
@@ -48,7 +46,7 @@
 namespace {
 
 constexpr const char* kName = "tobii-first-person";
-constexpr const char* kVersion = "0.4.4-test";
+constexpr const char* kVersion = "0.4.5-test";
 constexpr float kPi = 3.14159265358979f;
 constexpr float kDegToRad = kPi / 180.0f;
 
@@ -320,7 +318,7 @@ float player_look_input(const vise::game::NativeInvoker& inv)
 // The stick always works; after using it the look fades back in. If the camera
 // ever ends up far from where we expect, we stop for a moment and test again,
 // never for good.
-tfp::PadReader g_pads;                  // controllers: right stick in cars, buttons in the settings page
+tfp::PadReader g_pads;                  // controllers: right stick in cars
 
 enum class VehMode { Settle, Probe, Add, Absolute, Unknown, Cooldown, Mouse };
 struct VehicleCam {
@@ -623,92 +621,10 @@ std::string inactive_reason(const vise::game::NativeInvoker& inv, bool paused)
     return "not in first person";
 }
 
-// ---- In-game settings page ------------------------------------------------
-// A "Tobii Look Settings" row in the pause menu (VISE pause_menu API, VISE 0.5+).
-// Selecting it opens our own panel on top of the pause menu (drawn with the VISE
-// overlay). Changes are written to tobii-first-person.ini at once and take effect
-// right away -- no restart. Editing the .ini by hand while playing also applies.
-//
-// This plugin is built against the VISE 0.4 SDK (ABI 1.1) so it loads on older
-// runners too; the newer host functions are looked up by offset only when the
-// host says it has them (same layout as VISE 0.6.2's vise.h).
-namespace hostx {
-struct PauseCommand { uint32_t size, kind; uint64_t event_rva; void* router; void* event; };
-struct PauseEntry {
-    uint32_t size, flags;
-    vise_str_view_t label;
-    int32_t (VISE_CALL* on_select)(void*, vise_handle_t);
-    int32_t (VISE_CALL* on_command)(void*, vise_handle_t, const PauseCommand*);
-    void* user;
-};
-struct PauseOps {
-    vise_status_t (VISE_CALL* add)(void*, const PauseEntry*, vise_handle_t*);
-    vise_status_t (VISE_CALL* remove)(void*, vise_handle_t);
-    vise_status_t (VISE_CALL* set_active)(void*, vise_handle_t, int32_t);
-    vise_status_t (VISE_CALL* restore)(void*, vise_handle_t);
-};
-struct DrawApi {
-    uint32_t size;
-    void* ctx;
-    float viewport_width, viewport_height;
-    void (VISE_CALL* rect)(void*, float, float, float, float, float, float, float, float, float);
-    void (VISE_CALL* rect_outline)(void*, float, float, float, float, float, float, float, float, float, float);
-    void (VISE_CALL* line)(void*, float, float, float, float, float, float, float, float, float);
-    void (VISE_CALL* text)(void*, float, float, vise_str_view_t, float, float, float, float, float, int32_t);
-    void (VISE_CALL* measure)(void*, vise_str_view_t, float, float*, float*);
-};
-using HudFn = void(VISE_CALL*)(void*, const DrawApi*);
-struct HudOps {
-    vise_status_t (VISE_CALL* add)(void*, HudFn, void*, vise_handle_t*);
-    vise_status_t (VISE_CALL* remove)(void*, vise_handle_t);
-};
-constexpr size_t kHudOffset = 152;     // register_hud (ABI 1.4)
-constexpr size_t kPauseOffset = 184;   // register_pause_entry (ABI 1.5)
-static_assert(sizeof(PauseCommand) == 32 && sizeof(PauseEntry) == 48 && sizeof(PauseOps) == 32);
-static_assert(offsetof(DrawApi, text) == 48);
-constexpr uint32_t kBackEvent = 0x790812E7;   // game UI "back" command (GTA VI 1.0.2.1)
-
-template <class T>
-bool read_ops(const vise_host_api_v1* h, size_t offset, int minor, T& out)
+// ---- Settings file ----------------------------------------------------------
+// Edits to tobii-first-person.ini apply while you play (checked once a second).
+std::string ini_path()
 {
-    if (!h || h->abi_major != 1 || h->abi_minor < minor || h->size < offset + sizeof(T)) return false;
-    std::memcpy(&out, reinterpret_cast<const unsigned char*>(h) + offset, sizeof(T));
-    return true;
-}
-} // namespace hostx
-
-struct SettingsMenu {
-    bool have_pause = false, have_hud = false;
-    bool pending_register = false;
-    hostx::PauseOps pause{};
-    hostx::HudOps hud{};
-    vise_handle_t entry{}, hud_handle{};
-    std::atomic<bool> open{false};
-    std::atomic<int> accept_req{0}, back_req{0};
-    std::atomic<bool> open_req{false};
-    tfp::MenuCursor cursor;
-    tfp::MenuButtons prev{};
-    float repeat = 0.0f;
-    double last_accept = -10.0;
-    double clock = 0.0;
-    bool hotkey_down = false;
-    bool window_started = false;
-    double own_back_at = -1.0;            // our own Back press, waiting for the game's Back
-    // what the overlay draws (copied under the lock)
-    std::mutex mu;
-    bool show = false;
-    std::vector<std::pair<std::string, std::string>> rows;
-    int selected = 0;
-    std::string help, note;
-    double note_until = 0.0;
-    // ini
-    std::string ini_text;
-    int64_t ini_stamp = 0;
-    double watch_clock = 0.0;
-};
-SettingsMenu* g_menu = nullptr;
-
-std::string ini_path() {
 #ifdef _WIN32
     return g->dir + "\\tobii-first-person.ini";
 #else
@@ -728,249 +644,26 @@ int64_t ini_file_stamp()
     return static_cast<int64_t>(t.time_since_epoch().count());
 }
 
-bool save_ini(const std::string& text)
-{
-#ifdef _WIN32
-    std::ofstream out(std::filesystem::path(wpath(ini_path())), std::ios::binary | std::ios::trunc);
-#else
-    std::ofstream out(ini_path(), std::ios::binary | std::ios::trunc);
-#endif
-    if (!out) return false;
-    out << text;
-    out.close();
-    if (g_menu) g_menu->ini_stamp = ini_file_stamp();
-    return true;
-}
+int64_t g_ini_stamp = 0;
+double g_ini_clock = 0.0;
 
-// Use new INI text live: everything but the tracker connection (needs a restart).
-void apply_ini_text(const std::string& text, bool from_file)
+void watch_ini(float dt)
 {
+    g_ini_clock += dt;
+    if (g_ini_clock < 1.0) return;
+    g_ini_clock = 0.0;
+    const int64_t st = ini_file_stamp();
+    if (!st || st == g_ini_stamp) return;
+    const bool first = g_ini_stamp == 0;
+    g_ini_stamp = st;
+    if (first) return;
     tfp::Config c{};
-    tfp::parse_config(text, c);
-    c.tracker = g->cfg.tracker;
-    const bool enabled_changed = c.enabled != g->cfg.enabled;
+    tfp::parse_config(read_or_create_config(g->dir), c);
+    c.tracker = g->cfg.tracker;          // the tracker connection needs a restart
     g->cfg = c;
-    if (enabled_changed || from_file) g->on = c.enabled;
-    if (g_menu) g_menu->ini_text = text;
-}
-
-void menu_note(const std::string& s)
-{
-    std::lock_guard<std::mutex> lk(g_menu->mu);
-    g_menu->note = s;
-    g_menu->note_until = g_menu->clock + 2.5;
-}
-
-void menu_publish()
-{
-    auto& m = *g_menu;
-    tfp::Config shown = g->cfg;
-    shown.enabled = g->on && g->cfg.enabled;
-    const auto& rs = tfp::menu_rows();
-    tfp::MenuView v;
-    {
-        std::lock_guard<std::mutex> lk(m.mu);
-        if (m.clock > m.note_until) m.note.clear();
-        v.visible = m.open;
-        v.help = m.note.empty() ? rs[static_cast<size_t>(m.cursor.index)].help : m.note;
-        v.help_is_note = !m.note.empty();
-    }
-    v.title = "TOBII LOOK SETTINGS";
-    for (const auto& r : rs) v.rows.emplace_back(r.label, tfp::row_value(r, shown));
-    v.selected = m.cursor.index;
-    v.footer = {"Up / Down: choose      Left / Right or X: change", "Circle: back      Changes work right away and are saved"};
-    tfp::menu_window_show(v);
-}
-
-void menu_change(int dir, bool accept)
-{
-    auto& m = *g_menu;
-    const auto& r = tfp::menu_rows()[static_cast<size_t>(m.cursor.index)];
-    if (r.kind == tfp::RowKind::Action) {
-        if (!accept) return;
-        if (std::string(r.label) == "Recentre now") {
-            start_recenter();
-            logf("menu: recentre");
-            menu_note("Recentring: look at the middle of the screen");
-        } else {
-            std::string text = tfp::default_config_text();
-            apply_ini_text(text, false);
-            g->on = true;
-            menu_note(save_ini(text) ? "All settings back to default" : "Could not save the .ini file");
-            logf("menu: reset to defaults");
-        }
-        return;
-    }
-    if (accept && r.kind == tfp::RowKind::Number) return;   // numbers change with left / right
-    tfp::Config cur = g->cfg;
-    cur.enabled = g->on && g->cfg.enabled;
-    std::string text = m.ini_text;
-    if (!tfp::row_step(r, cur, accept ? 1 : dir, text)) return;
-    apply_ini_text(text, false);
-    if (std::string(r.key) == "enabled") g->on = g->cfg.enabled;
-    if (!save_ini(text)) menu_note("Could not save the .ini file");
-    logf("menu: %s = %s", r.key, tfp::get_ini_value(text, r.key).c_str());
-}
-
-int32_t VISE_CALL menu_on_select(void*, vise_handle_t h)
-{
-    if (!g_menu || h.id != g_menu->entry.id || h.generation != g_menu->entry.generation) return 0;
-    g_menu->open_req = true;
-    return 1;
-}
-
-int32_t VISE_CALL menu_on_command(void*, vise_handle_t h, const hostx::PauseCommand* c)
-{
-    if (!g_menu || !g_menu->open || h.id != g_menu->entry.id || !c || c->size < sizeof(hostx::PauseCommand)) return 0;
-    if (c->kind == 1) { ++g_menu->accept_req; return 1; }
-    if (c->event) {
-        // The game's UI command: first virtual function answers "are you this kind?".
-        using IsA = uint8_t(VISE_CALL*)(void*, const uint32_t*);
-        const IsA is_a = *reinterpret_cast<IsA const*>(*reinterpret_cast<void* const*>(c->event));
-        if (is_a && is_a(c->event, &hostx::kBackEvent)) ++g_menu->back_req;
-    }
-    return 1;   // while our page is open, the game's menu behind it stays still
-}
-
-void menu_init(const vise_host_api_v1* host)
-{
-    g_menu = new SettingsMenu();
-    auto& m = *g_menu;
-    const vise::Host api(host);
-    m.have_hud = true;   // our own window (Windows); kept as a flag for the hotkey fallback
-    m.have_pause = hostx::read_ops(host, hostx::kPauseOffset, 5, m.pause) && m.pause.add && m.pause.remove &&
-                   m.pause.set_active && m.pause.restore && api.has_capability("pause_menu");
-    // Like the radio mod: add the pause row on the first script tick, not during load.
-    m.pending_register = m.have_pause;
-    m.ini_stamp = ini_file_stamp();
-    if (!m.have_pause) logf("settings page: no pause menu support in this VISE; open it with PageUp");
-}
-
-void menu_close(bool restore_focus)
-{
-    auto& m = *g_menu;
-    if (!m.open) return;
-    m.open = false;
-    if (m.have_pause && vise_handle_valid(m.entry)) {
-        if (!restore_focus || m.pause.restore(g->host.get()->ctx, m.entry) != VISE_OK)
-            m.pause.set_active(g->host.get()->ctx, m.entry, 0);
-    }
-    menu_publish();
-    logf("settings page closed");
-}
-
-// Runs every script tick, also while paused.
-void menu_tick(float dt, bool paused, bool focused)
-{
-    if (!g_menu) return;
-    auto& m = *g_menu;
-    m.clock += dt;
-    void* ctx = g->host.get()->ctx;
-
-    if (m.pending_register) {
-        m.pending_register = false;
-        static constexpr char label[] = "Tobii Look Settings";
-        const hostx::PauseEntry e{sizeof(hostx::PauseEntry), 0, {label, sizeof(label) - 1}, &menu_on_select, &menu_on_command, nullptr};
-        if (m.pause.add(ctx, &e, &m.entry) == VISE_OK && m.entry.id) logf("settings page: added \"Tobii Look Settings\" to the pause menu");
-        else { m.have_pause = false; logf("settings page: could not add a pause menu row; use the menu key (PageUp)"); }
-    }
-
-    // Hand edits to the .ini apply while playing.
-    m.watch_clock += dt;
-    if (m.watch_clock > 1.0) {
-        m.watch_clock = 0.0;
-        const int64_t st = ini_file_stamp();
-        if (st && st != m.ini_stamp) {
-            m.ini_stamp = st;
-            apply_ini_text(read_or_create_config(g->dir), true);
-            logf("settings: .ini changed, applied");
-            show_hint("Settings applied");
-        }
-    }
-
-    // Open: from the pause menu row, or the menu key (if no pause row).
-    const bool hk = focused && !m.have_pause && m.have_hud && key_down(0x21);   // PageUp
-    if (hk && !m.hotkey_down) { if (m.open) menu_close(false); else m.open_req = true; }
-    m.hotkey_down = hk;
-    if (m.open_req.exchange(false) && !m.open) {
-        if (m.have_pause) m.pause.set_active(ctx, m.entry, 1);
-        m.open = true;
-        m.accept_req = 0;
-        m.back_req = 0;
-        m.prev = {};
-        m.prev.accept = m.prev.back = true;
-        m.own_back_at = -1.0;
-        g_pads.start();
-#ifdef _WIN32
-        if (!m.window_started) {
-            HWND fg = GetForegroundWindow();
-            DWORD pid = 0;
-            if (fg) GetWindowThreadProcessId(fg, &pid);
-            if (fg && pid == GetCurrentProcessId()) { tfp::menu_window_start(fg); m.window_started = true; }
-        }
-#endif
-        logf("settings page opened (%s)", m.window_started ? "panel shown" : "game window not found");
-    }
-    if (!m.open) return;
-    if (m.have_pause && !paused) { menu_close(false); return; }   // game unpaused under us
-
-    // Buttons: keyboard + pads (edges), with hold-to-repeat for up/down/left/right.
-    tfp::MenuButtons b = g_pads.poll();
-    if (focused) {
-        b.up |= key_down(VK_UP) || key_down('W');
-        b.down |= key_down(VK_DOWN) || key_down('S');
-        b.left |= key_down(VK_LEFT) || key_down('A');
-        b.right |= key_down(VK_RIGHT) || key_down('D');
-        b.accept |= key_down(VK_RETURN) || key_down(VK_SPACE);
-        b.back |= key_down(VK_ESCAPE) || key_down(VK_BACK);
-    }
-    const auto edge = [&](bool now, bool before) { return now && !before; };
-    int vert = 0, horiz = 0;
-    if (edge(b.up, m.prev.up)) vert = -1;
-    if (edge(b.down, m.prev.down)) vert = 1;
-    if (edge(b.left, m.prev.left)) horiz = -1;
-    if (edge(b.right, m.prev.right)) horiz = 1;
-    const bool held = b.up || b.down || b.left || b.right;
-    if (vert || horiz) m.repeat = 0.40f;
-    else if (held) {
-        m.repeat -= dt;
-        if (m.repeat <= 0.0f) {
-            m.repeat = 0.09f;
-            vert = b.up ? -1 : b.down ? 1 : 0;
-            horiz = vert ? 0 : (b.left ? -1 : b.right ? 1 : 0);
-        }
-    }
-    bool accept = edge(b.accept, m.prev.accept);
-    bool back = edge(b.back, m.prev.back);
-    m.prev = b;
-    if (m.accept_req.exchange(0) > 0) accept = true;
-    if (accept) {
-        if (m.clock - m.last_accept < 0.25) accept = false;   // same press seen twice
-        else m.last_accept = m.clock;
-    }
-
-    // Back: the game's own Back command closes at once. A Back key or button we saw
-    // ourselves closes only if the game's command does not come (so one press never
-    // closes both our page and the pause menu).
-    if (back && !m.have_pause) { menu_close(false); return; }
-    if (m.back_req.exchange(0) > 0) { menu_close(true); return; }
-    if (back && m.own_back_at < 0.0) m.own_back_at = m.clock;
-    if (m.own_back_at >= 0.0 && m.clock - m.own_back_at > 0.3) { m.own_back_at = -1.0; menu_close(true); return; }
-    const int n = static_cast<int>(tfp::menu_rows().size());
-    if (vert) m.cursor.move(vert, n);
-    if (horiz) menu_change(horiz, false);
-    else if (accept) menu_change(1, true);
-    menu_publish();
-}
-
-void menu_shutdown()
-{
-    if (!g_menu) return;
-    g_pads.stop();
-    tfp::menu_window_stop();
-    if (g_menu->have_pause && vise_handle_valid(g_menu->entry)) g_menu->pause.remove(g->host.get()->ctx, g_menu->entry);
-    delete g_menu;
-    g_menu = nullptr;
+    g->on = c.enabled;
+    logf("settings: .ini changed, applied");
+    show_hint("Settings applied");
 }
 
 void VISE_CALL on_tick(void*, double dt_d)
@@ -1005,7 +698,7 @@ void VISE_CALL on_tick(void*, double dt_d)
         g->last_timer = gt;
         const float ft = inv.call<float>(N::MISC::GET_FRAME_TIME);
         const bool paused = ft <= 0.0f || g->timer_still > 0.15;
-        menu_tick(dt, paused, focused);
+        watch_ini(dt);
         if (paused) return;   // never touch the camera while paused
 
         const tfp::TrackerSample s = g->trackers.latest();
@@ -1195,8 +888,6 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
             return st;
         }
         g->tick = h;
-        menu_init(host);
-        if (g_menu) g_menu->ini_text = read_or_create_config(g->dir);
         return VISE_OK;
     } catch (...) {
         return VISE_ERR_INTERNAL;
@@ -1208,7 +899,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     try {
         if (!g || g->host.get() != host) return;
         if (vise_handle_valid(g->tick)) g->host.unregister_tick(g->tick);
-        menu_shutdown();
+        g_pads.stop();
         g->trackers.stop();
         // Give back any offset still on the camera.
         const vise::game::NativeInvoker inv(g->host);

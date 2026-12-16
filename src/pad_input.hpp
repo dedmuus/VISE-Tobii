@@ -1,6 +1,6 @@
-// pad_input.hpp -- reads menu buttons from controllers while our settings page
-// is open: Xbox-style pads (XInput, also Steam Input) and a DualSense / DualShock 4
-// read directly over USB or Bluetooth. Only runs while the page is open.
+// pad_input.hpp -- reads controllers directly (right stick in cars, buttons)
+// from Xbox-style pads (XInput, also Steam Input) and a DualSense / DualShock 4
+// over USB or Bluetooth. Runs from the first time you get in a vehicle.
 #pragma once
 
 #include <atomic>

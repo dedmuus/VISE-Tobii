@@ -120,7 +120,7 @@ plugins\tobii-first-person\tobii-first-person.ini
 
 1. Open the file in **Notepad**.
 2. Change the number.
-3. **Save**, then **restart** the game.
+3. **Save**. It works straight away, no restart needed.
 
 ### The main ones
 

@@ -1,9 +1,6 @@
 // Platform-free tests for the look-around math and the settings parser.
 #include "config.hpp"
 #include "look_math.hpp"
-#include "settings_menu.hpp"
-
-#include <string>
 
 #include <cmath>
 #include <cstdio>
@@ -128,48 +125,6 @@ int main()
     CHECK(cfg.activate == "first_person");
     CHECK(parse_key("NumPad5") == 0x65 && parse_key("0x7b") == 0x7B && parse_key("q") == 'Q' && parse_key("none") == 0);
     CHECK(parse_key("banana") == -1);
-
-    // In-game settings page: every change goes into the .ini text and back out.
-    {
-        std::string ini = default_config_text();
-        Config c{};
-        parse_config(ini, c);
-        const auto& rows = menu_rows();
-        for (const auto& r : rows) {
-            if (r.kind == RowKind::Action) continue;
-            const std::string before = row_value(r, c);
-            CHECK(!before.empty());
-            std::string t = ini;
-            Config c2 = c;
-            if (row_step(r, c, +1, t) || row_step(r, c, -1, t)) {
-                c2 = Config{};
-                parse_config(t, c2);
-                if (row_value(r, c2) == before) std::printf("row %s did not change\n", r.label);
-                CHECK(row_value(r, c2) != before);
-            }
-        }
-        // numbers stop at their limits
-        const MenuRow* mix = nullptr;
-        for (const auto& r : rows) if (std::string(r.key) == "input_mix") mix = &r;
-        CHECK(mix != nullptr);
-        std::string t = "input_mix=1\n";
-        Config c3{};
-        parse_config(t, c3);
-        CHECK(!row_step(*mix, c3, +1, t));
-        CHECK(row_step(*mix, c3, -1, t) && get_ini_value(t, "input_mix") == "0.95");
-        // set_ini_value keeps comments and other lines, replaces only the key
-        std::string x = "; hi\r\nmax_yaw=120 ; note\r\nmax_pitch=50\r\n";
-        set_ini_value(x, "max_yaw", "90");
-        CHECK(x == "; hi\r\nmax_yaw=90\r\nmax_pitch=50\r\n");
-        set_ini_value(x, "show_hints", "0");
-        CHECK(x == "; hi\r\nmax_yaw=90\r\nmax_pitch=50\r\nshow_hints=0\r\n");
-        CHECK(get_ini_value("; max_yaw=5\nmax_yaw = 7 ;c\n", "max_yaw") == "7");
-        MenuCursor cur;
-        cur.move(-1, 5);
-        CHECK(cur.index == 4);
-        cur.move(1, 5);
-        CHECK(cur.index == 0);
-    }
 
     if (failures) { std::printf("%d test(s) failed\n", failures); return 1; }
     std::printf("all tests passed\n");
