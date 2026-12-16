@@ -16,10 +16,15 @@
 #include <vise_game.hpp>
 
 #include "config.hpp"
+#include "pad_input.hpp"
+#include "settings_menu.hpp"
 #include "look_math.hpp"
 #include "trackers.hpp"
 
+#include <atomic>
 #include <cmath>
+#include <cstring>
+#include <vector>
 #include <cstdarg>
 #include <cstdio>
 #include <deque>
@@ -42,7 +47,7 @@
 namespace {
 
 constexpr const char* kName = "tobii-first-person";
-constexpr const char* kVersion = "0.4.1-test";
+constexpr const char* kVersion = "0.4.2-test";
 constexpr float kPi = 3.14159265358979f;
 constexpr float kDegToRad = kPi / 180.0f;
 
@@ -151,16 +156,8 @@ bool game_focused()
     return pid == GetCurrentProcessId();
 }
 
-void send_mouse(float dx_deg, float dy_deg)
+void send_mouse_counts(long mx, long my)
 {
-    // Positive yaw = left, so turning right means moving the mouse right (+x).
-    g->mouse_acc_x += -dx_deg * g->cfg.mouse_counts_per_degree;
-    g->mouse_acc_y += -dy_deg * g->cfg.mouse_counts_per_degree;
-    const long mx = static_cast<long>(g->mouse_acc_x);
-    const long my = static_cast<long>(g->mouse_acc_y);
-    if (mx == 0 && my == 0) return;
-    g->mouse_acc_x -= static_cast<float>(mx);
-    g->mouse_acc_y -= static_cast<float>(my);
     INPUT in{};
     in.type = INPUT_MOUSE;
     in.mi.dx = mx;
@@ -171,9 +168,34 @@ void send_mouse(float dx_deg, float dy_deg)
 #else
 std::string module_dir() { return "."; }
 bool key_down(int) { return false; }
+enum { VK_UP = 0x26, VK_DOWN = 0x28, VK_LEFT = 0x25, VK_RIGHT = 0x27, VK_RETURN = 0x0D, VK_SPACE = 0x20, VK_ESCAPE = 0x1B, VK_BACK = 0x08 };
 bool game_focused() { return true; }
-void send_mouse(float, float) {}
+#ifdef TFP_TEST_HOOKS
+void (*g_test_mouse)(long, long) = nullptr;
+void send_mouse_counts(long mx, long my) { if (g_test_mouse) g_test_mouse(mx, my); }
+#else
+void send_mouse_counts(long, long) {}
 #endif
+#endif
+
+// Moves the mouse by (dx, dy) degrees using counts-per-degree cx / cy (sign included).
+void send_mouse_deg(float dx_deg, float dy_deg, float cx, float cy)
+{
+    g->mouse_acc_x += dx_deg * cx;
+    g->mouse_acc_y += dy_deg * cy;
+    const long mx = static_cast<long>(g->mouse_acc_x);
+    const long my = static_cast<long>(g->mouse_acc_y);
+    if (mx == 0 && my == 0) return;
+    g->mouse_acc_x -= static_cast<float>(mx);
+    g->mouse_acc_y -= static_cast<float>(my);
+    send_mouse_counts(mx, my);
+}
+
+void send_mouse(float dx_deg, float dy_deg)
+{
+    // Positive yaw = left, so turning right means moving the mouse right (+x).
+    send_mouse_deg(dx_deg, dy_deg, -g->cfg.mouse_counts_per_degree, -g->cfg.mouse_counts_per_degree);
+}
 
 std::string read_or_create_config(const std::string& dir)
 {
@@ -297,7 +319,7 @@ float player_look_input(const vise::game::NativeInvoker& inv)
 // The stick always works; after using it the look fades back in. If the camera
 // ever ends up far from where we expect, we stop for a moment and test again,
 // never for good.
-enum class VehMode { Settle, Probe, Add, Absolute, Unknown, Cooldown };
+enum class VehMode { Settle, Probe, Add, Absolute, Unknown, Cooldown, Mouse };
 struct VehicleCam {
     VehMode mode = VehMode::Settle;
     double since = 0.0;                   // seconds in this stage
@@ -311,6 +333,13 @@ struct VehicleCam {
     float expect_h = 0.0f;                // degrees we expect to read this frame
     float off = 0.0f;                     // seconds the camera has disagreed
     int problems = 0;
+    // mouse mode: counts per degree (sign included), learned from how the camera moves
+    float cx = 0.0f, cy = 0.0f;
+    float prev_h = 0.0f, prev_p = 0.0f;
+    float sent_y = 0.0f, seen_y = 0.0f, sent_p = 0.0f, seen_p = 0.0f, cal_t = 0.0f;
+    int dead = 0;
+    float last_dyaw = 0.0f, player_hold = 0.0f;
+    int quiet_frames = 100;
 };
 VehicleCam g_vc;
 constexpr float kProbeDeg = 2.0f;
@@ -324,14 +353,19 @@ const char* veh_mode_name(VehMode m)
     case VehMode::Absolute: return "absolute";
     case VehMode::Unknown: return "hands off";
     case VehMode::Cooldown: return "cooldown";
+    case VehMode::Mouse: return "mouse";
     }
     return "?";
 }
 
 void vehicle_reset(const vise::game::NativeInvoker&)
 {
+    const float cx = g_vc.cx, cy = g_vc.cy;   // keep the learned mouse speed between cars
     g_vc = VehicleCam{};
+    g_vc.cx = cx;
+    g_vc.cy = cy;
 }
+int g_tune_logs = 0;
 
 float cam_h_deg(const vise::game::NativeInvoker& inv) { return inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_HEADING) / kDegToRad; }
 float cam_p_deg(const vise::game::NativeInvoker& inv) { return inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_PITCH) / kDegToRad; }
@@ -340,6 +374,82 @@ void vehicle_stage(VehMode m)
 {
     g_vc.mode = m;
     g_vc.since = 0.0;
+}
+
+void vehicle_mouse(const vise::game::NativeInvoker& inv, const tfp::Offset& want, float dt, float h, float p)
+{
+    // Closed loop: the camera should sit at base + your head look, where base is
+    // wherever you (or the stick) left it. We steer toward that with small mouse
+    // moves, so a wrong mouse speed only changes how fast we get there, never where.
+    auto& v = g_vc;
+    const float moved_h = tfp::wrap180(h - v.prev_h), moved_p = p - v.prev_p;
+    v.prev_h = h;
+    v.prev_p = p;
+    // Are YOU turning the camera? Our own mouse moves also show up as look input,
+    // so: look input counts only when we have not just moved the mouse, and a camera
+    // move much bigger (or the other way) than ours also means the stick/mouse.
+    const bool idle_us = v.quiet_frames >= 3;
+    const float ours = std::fabs(v.last_dyaw);
+    const bool same_way = moved_h * v.last_dyaw > 0.0f;
+    const bool player = (idle_us && player_look_input(inv) > g->cfg.look_input_threshold) ||
+                        (!same_way && std::fabs(moved_h) > 1.0f + ours) ||
+                        std::fabs(moved_h) > 2.0f + 5.0f * ours;
+    v.player_hold = player ? g->cfg.look_hold_s : std::max(0.0f, v.player_hold - dt);
+    const bool hold = v.player_hold > 0.0f;
+    v.last_dyaw = 0.0f;
+    ++v.quiet_frames;
+    if (hold || !game_focused() || v.resume < 0.0f) {
+        // Your stick turns the camera: that becomes the new base. Nothing jumps after.
+        v.applied_yaw = tfp::wrap180(h - want.yaw);     // base heading
+        v.applied_pitch = p - want.pitch;                // base pitch
+        v.resume = hold ? 0.0f : std::max(v.resume, 0.0f);
+        v.sent_y = v.seen_y = v.sent_p = v.seen_p = v.cal_t = 0.0f;
+        return;
+    }
+    v.seen_y += moved_h;
+    v.seen_p += moved_p;
+    v.resume = std::min(1.0f, v.resume + dt / std::max(g->cfg.vehicle_return_time_s, 0.05f));
+    const float lim = g->cfg.vehicle_max_yaw + 10.0f;
+    const float target_h = tfp::clampf(tfp::wrap180(v.applied_yaw + want.yaw), -lim, lim);
+    const float target_p = tfp::clampf(v.applied_pitch + want.pitch, -60.0f, 60.0f);
+    float dyaw = tfp::wrap180(target_h - h);
+    float dpitch = target_p - p;
+    if (std::fabs(dyaw) < 0.3f) dyaw = 0.0f;            // close enough: don't twitch
+    if (std::fabs(dpitch) < 0.3f) dpitch = 0.0f;
+    const float fade = tfp::smoothstep01(v.resume);
+    const float max_move = g->cfg.max_speed_deg_s * 0.5f * std::max(fade, 0.03f) * dt;
+    dyaw = tfp::clampf(dyaw * 0.35f, -max_move, max_move);
+    dpitch = tfp::clampf(dpitch * 0.35f, -max_move, max_move);
+    if (dyaw != 0.0f || dpitch != 0.0f) {
+        send_mouse_deg(dyaw, dpitch, v.cx, v.cy);
+        v.last_dyaw = dyaw;
+        v.quiet_frames = 0;
+        v.sent_y += dyaw;
+        v.sent_p += dpitch;
+    }
+    // Learn how far one mouse count turns this camera (and which way).
+    v.cal_t += dt;
+    if (v.cal_t < 0.5f) return;
+    const auto learn = [](float sent, float seen, float& c, const char* axis) {
+        if (std::fabs(sent) < 8.0f) return 0;            // only big moves: the car's own swing is noise
+        const float r = seen / sent;                     // 1 = just right
+        if (r < -0.4f) { c = -c; logf("vehicle: mouse %s was backwards, flipped", axis); return 1; }
+        if (std::fabs(r) < 0.03f) return -1;            // camera did not move
+        const float k = tfp::clampf(1.0f / r, 0.5f, 3.0f);
+        c = (c < 0 ? -1.0f : 1.0f) * tfp::clampf(std::fabs(c) * k, 0.5f, 400.0f);
+        return 1;
+    };
+    const int ry = learn(v.sent_y, v.seen_y, v.cx, "left/right");
+    learn(v.sent_p, v.seen_p, v.cy, "up/down");
+    if (ry == -1 && ++v.dead >= 6) {
+        logf("vehicle: mouse moves do not turn this camera; leaving it alone in this vehicle");
+        show_hint("Can't steer this car's camera");
+        vehicle_stage(VehMode::Unknown);
+    } else if (ry == 1) {
+        v.dead = 0;
+    }
+    if (ry != 0 && ++g_tune_logs <= 30) logf("vehicle: mouse tuned: %.1f / %.1f counts per degree (sent %.1f, camera moved %.1f)", std::fabs(v.cx), std::fabs(v.cy), v.sent_y, v.seen_y);
+    v.sent_y = v.seen_y = v.sent_p = v.seen_p = v.cal_t = 0.0f;
 }
 
 void drive_vehicle_camera(const vise::game::NativeInvoker& inv, const tfp::Offset& want, bool hold, float dt)
@@ -359,6 +469,18 @@ void drive_vehicle_camera(const vise::game::NativeInvoker& inv, const tfp::Offse
         const double wait = g_vc.mode == VehMode::Settle ? 1.5 : 2.0;
         if (g_vc.since >= wait && !moving) {
             if (std::fabs(h) > 100.0f) return;   // looking back on purpose: wait
+            if (g->cfg.vehicle_method == "mouse") {
+                // In cars the game's camera setter does not do what it says (logs:
+                // writing "2 degrees" twice moved the camera 10 degrees each time,
+                // either way). So we turn it like a player would: small mouse moves,
+                // stacked on top of your stick.
+                if (g_vc.cx == 0.0f) { g_vc.cx = -g->cfg.mouse_counts_per_degree; g_vc.cy = -g->cfg.mouse_counts_per_degree; }
+                g_vc.prev_h = h; g_vc.prev_p = p;
+                g_vc.resume = -1.0f;                 // first tick: base = where the camera is now
+                logf("vehicle: steering with mouse moves (%.1f counts per degree)", -g_vc.cx);
+                vehicle_stage(VehMode::Mouse);
+                return;
+            }
             // One small test write: "2 degrees" as heading, pitch as it is.
             g_vc.last_h = h;
             g_vc.probe_p = p;
@@ -408,6 +530,9 @@ void drive_vehicle_camera(const vise::game::NativeInvoker& inv, const tfp::Offse
         return;
     }
     case VehMode::Unknown:
+        return;
+    case VehMode::Mouse:
+        vehicle_mouse(inv, want, dt, h, p);
         return;
     case VehMode::Add:
     case VehMode::Absolute:
@@ -477,6 +602,391 @@ std::string inactive_reason(const vise::game::NativeInvoker& inv, bool paused)
     return "not in first person";
 }
 
+// ---- In-game settings page ------------------------------------------------
+// A "Tobii Look Settings" row in the pause menu (VISE pause_menu API, VISE 0.5+).
+// Selecting it opens our own panel on top of the pause menu (drawn with the VISE
+// overlay). Changes are written to tobii-first-person.ini at once and take effect
+// right away -- no restart. Editing the .ini by hand while playing also applies.
+//
+// This plugin is built against the VISE 0.4 SDK (ABI 1.1) so it loads on older
+// runners too; the newer host functions are looked up by offset only when the
+// host says it has them (same layout as VISE 0.6.2's vise.h).
+namespace hostx {
+struct PauseCommand { uint32_t size, kind; uint64_t event_rva; void* router; void* event; };
+struct PauseEntry {
+    uint32_t size, flags;
+    vise_str_view_t label;
+    int32_t (VISE_CALL* on_select)(void*, vise_handle_t);
+    int32_t (VISE_CALL* on_command)(void*, vise_handle_t, const PauseCommand*);
+    void* user;
+};
+struct PauseOps {
+    vise_status_t (VISE_CALL* add)(void*, const PauseEntry*, vise_handle_t*);
+    vise_status_t (VISE_CALL* remove)(void*, vise_handle_t);
+    vise_status_t (VISE_CALL* set_active)(void*, vise_handle_t, int32_t);
+    vise_status_t (VISE_CALL* restore)(void*, vise_handle_t);
+};
+struct DrawApi {
+    uint32_t size;
+    void* ctx;
+    float viewport_width, viewport_height;
+    void (VISE_CALL* rect)(void*, float, float, float, float, float, float, float, float, float);
+    void (VISE_CALL* rect_outline)(void*, float, float, float, float, float, float, float, float, float, float);
+    void (VISE_CALL* line)(void*, float, float, float, float, float, float, float, float, float);
+    void (VISE_CALL* text)(void*, float, float, vise_str_view_t, float, float, float, float, float, int32_t);
+    void (VISE_CALL* measure)(void*, vise_str_view_t, float, float*, float*);
+};
+using HudFn = void(VISE_CALL*)(void*, const DrawApi*);
+struct HudOps {
+    vise_status_t (VISE_CALL* add)(void*, HudFn, void*, vise_handle_t*);
+    vise_status_t (VISE_CALL* remove)(void*, vise_handle_t);
+};
+constexpr size_t kHudOffset = 152;     // register_hud (ABI 1.4)
+constexpr size_t kPauseOffset = 184;   // register_pause_entry (ABI 1.5)
+static_assert(sizeof(PauseCommand) == 32 && sizeof(PauseEntry) == 48 && sizeof(PauseOps) == 32);
+static_assert(offsetof(DrawApi, text) == 48);
+constexpr uint32_t kBackEvent = 0x790812E7;   // game UI "back" command (GTA VI 1.0.2.1)
+
+template <class T>
+bool read_ops(const vise_host_api_v1* h, size_t offset, int minor, T& out)
+{
+    if (!h || h->abi_major != 1 || h->abi_minor < minor || h->size < offset + sizeof(T)) return false;
+    std::memcpy(&out, reinterpret_cast<const unsigned char*>(h) + offset, sizeof(T));
+    return true;
+}
+} // namespace hostx
+
+struct SettingsMenu {
+    bool have_pause = false, have_hud = false;
+    bool pending_register = false;
+    hostx::PauseOps pause{};
+    hostx::HudOps hud{};
+    vise_handle_t entry{}, hud_handle{};
+    std::atomic<bool> open{false};
+    std::atomic<int> accept_req{0}, back_req{0};
+    std::atomic<bool> open_req{false};
+    tfp::MenuCursor cursor;
+    tfp::PadReader pads;
+    tfp::MenuButtons prev{};
+    float repeat = 0.0f;
+    double last_accept = -10.0;
+    double clock = 0.0;
+    bool hotkey_down = false;
+    double own_back_at = -1.0;            // our own Back press, waiting for the game's Back
+    // what the overlay draws (copied under the lock)
+    std::mutex mu;
+    bool show = false;
+    std::vector<std::pair<std::string, std::string>> rows;
+    int selected = 0;
+    std::string help, note;
+    double note_until = 0.0;
+    // ini
+    std::string ini_text;
+    int64_t ini_stamp = 0;
+    double watch_clock = 0.0;
+};
+SettingsMenu* g_menu = nullptr;
+
+std::string ini_path() {
+#ifdef _WIN32
+    return g->dir + "\\tobii-first-person.ini";
+#else
+    return g->dir + "/tobii-first-person.ini";
+#endif
+}
+
+int64_t ini_file_stamp()
+{
+    std::error_code ec;
+#ifdef _WIN32
+    const auto t = std::filesystem::last_write_time(std::filesystem::path(wpath(ini_path())), ec);
+#else
+    const auto t = std::filesystem::last_write_time(std::filesystem::path(ini_path()), ec);
+#endif
+    if (ec) return 0;
+    return static_cast<int64_t>(t.time_since_epoch().count());
+}
+
+bool save_ini(const std::string& text)
+{
+#ifdef _WIN32
+    std::ofstream out(std::filesystem::path(wpath(ini_path())), std::ios::binary | std::ios::trunc);
+#else
+    std::ofstream out(ini_path(), std::ios::binary | std::ios::trunc);
+#endif
+    if (!out) return false;
+    out << text;
+    out.close();
+    if (g_menu) g_menu->ini_stamp = ini_file_stamp();
+    return true;
+}
+
+// Use new INI text live: everything but the tracker connection (needs a restart).
+void apply_ini_text(const std::string& text, bool from_file)
+{
+    tfp::Config c{};
+    tfp::parse_config(text, c);
+    c.tracker = g->cfg.tracker;
+    const bool enabled_changed = c.enabled != g->cfg.enabled;
+    g->cfg = c;
+    if (enabled_changed || from_file) g->on = c.enabled;
+    if (g_menu) g_menu->ini_text = text;
+}
+
+void menu_note(const std::string& s)
+{
+    std::lock_guard<std::mutex> lk(g_menu->mu);
+    g_menu->note = s;
+    g_menu->note_until = g_menu->clock + 2.5;
+}
+
+void menu_publish()
+{
+    auto& m = *g_menu;
+    tfp::Config shown = g->cfg;
+    shown.enabled = g->on && g->cfg.enabled;
+    const auto& rs = tfp::menu_rows();
+    std::lock_guard<std::mutex> lk(m.mu);
+    m.show = m.open;
+    m.rows.clear();
+    for (const auto& r : rs) m.rows.emplace_back(r.label, tfp::row_value(r, shown));
+    m.selected = m.cursor.index;
+    m.help = rs[static_cast<size_t>(m.cursor.index)].help;
+    if (m.clock > m.note_until) m.note.clear();
+}
+
+void menu_change(int dir, bool accept)
+{
+    auto& m = *g_menu;
+    const auto& r = tfp::menu_rows()[static_cast<size_t>(m.cursor.index)];
+    if (r.kind == tfp::RowKind::Action) {
+        if (!accept) return;
+        if (std::string(r.label) == "Recentre now") {
+            start_recenter();
+            logf("menu: recentre");
+            menu_note("Recentring: look at the middle of the screen");
+        } else {
+            std::string text = tfp::default_config_text();
+            apply_ini_text(text, false);
+            g->on = true;
+            menu_note(save_ini(text) ? "All settings back to default" : "Could not save the .ini file");
+            logf("menu: reset to defaults");
+        }
+        return;
+    }
+    if (accept && r.kind == tfp::RowKind::Number) return;   // numbers change with left / right
+    tfp::Config cur = g->cfg;
+    cur.enabled = g->on && g->cfg.enabled;
+    std::string text = m.ini_text;
+    if (!tfp::row_step(r, cur, accept ? 1 : dir, text)) return;
+    apply_ini_text(text, false);
+    if (std::string(r.key) == "enabled") g->on = g->cfg.enabled;
+    if (!save_ini(text)) menu_note("Could not save the .ini file");
+    logf("menu: %s = %s", r.key, tfp::get_ini_value(text, r.key).c_str());
+}
+
+int32_t VISE_CALL menu_on_select(void*, vise_handle_t h)
+{
+    if (!g_menu || h.id != g_menu->entry.id || h.generation != g_menu->entry.generation) return 0;
+    g_menu->open_req = true;
+    return 1;
+}
+
+int32_t VISE_CALL menu_on_command(void*, vise_handle_t h, const hostx::PauseCommand* c)
+{
+    if (!g_menu || !g_menu->open || h.id != g_menu->entry.id || !c || c->size < sizeof(hostx::PauseCommand)) return 0;
+    if (c->kind == 1) { ++g_menu->accept_req; return 1; }
+    if (c->event) {
+        // The game's UI command: first virtual function answers "are you this kind?".
+        using IsA = uint8_t(VISE_CALL*)(void*, const uint32_t*);
+        const IsA is_a = *reinterpret_cast<IsA const*>(*reinterpret_cast<void* const*>(c->event));
+        if (is_a && is_a(c->event, &hostx::kBackEvent)) ++g_menu->back_req;
+    }
+    return 1;   // while our page is open, the game's menu behind it stays still
+}
+
+void VISE_CALL menu_on_hud(void*, const hostx::DrawApi* d)
+{
+    try {
+        if (!g_menu || !d || d->size < sizeof(hostx::DrawApi) || !d->rect || !d->text) return;
+        auto& m = *g_menu;
+        std::unique_lock<std::mutex> lk(m.mu, std::try_to_lock);
+        if (!lk.owns_lock() || !m.show) return;
+        const float W = d->viewport_width, H = d->viewport_height;
+        const float s = std::max(0.75f, H / 1080.0f);           // scale with the screen
+        float base_w = 0.0f, base_h = 0.0f;                      // font size in pixels at scale 1
+        if (d->measure) d->measure(d->ctx, vise_str_view_t{"Ag", 2}, 1.0f, &base_w, &base_h);
+        const float fs = (24.0f * s) / (base_h > 1.0f ? base_h : 13.0f);   // big, easy-to-read text
+        const float row_h = 34.0f * s;
+        const float pw = 760.0f * s;
+        const float ph = row_h * static_cast<float>(m.rows.size()) + 200.0f * s;
+        const float px = W - pw - 60.0f * s, py = std::max(20.0f * s, (H - ph) * 0.5f);
+        const auto txt = [&](float x, float y, const std::string& t, float scale, float r, float gg, float b, int align) {
+            d->text(d->ctx, x, y, vise_str_view_t{t.data(), t.size()}, scale, r, gg, b, 1.0f, align);
+        };
+        d->rect(d->ctx, px, py, pw, ph, 0.05f, 0.06f, 0.08f, 0.94f, 10.0f * s);
+        d->rect(d->ctx, px, py, pw, 6.0f * s, 0.30f, 0.85f, 0.75f, 1.0f, 3.0f * s);
+        txt(px + 28 * s, py + 22 * s, "TOBII LOOK SETTINGS", fs * 1.2f, 1, 1, 1, 0);
+        float y = py + 76 * s;
+        for (size_t i = 0; i < m.rows.size(); ++i) {
+            const bool sel = static_cast<int>(i) == m.selected;
+            if (sel) d->rect(d->ctx, px + 14 * s, y - 4 * s, pw - 28 * s, row_h, 0.30f, 0.85f, 0.75f, 0.22f, 6.0f * s);
+            const float c = sel ? 1.0f : 0.85f;
+            txt(px + 30 * s, y, m.rows[i].first, fs, c, c, c, 0);
+            if (!m.rows[i].second.empty()) {
+                const std::string v = sel ? "<  " + m.rows[i].second + "  >" : m.rows[i].second;
+                txt(px + pw - 30 * s, y, v, fs, sel ? 0.45f : 0.75f, sel ? 1.0f : 0.9f, sel ? 0.85f : 0.85f, 2);
+            }
+            y += row_h;
+        }
+        y += 10 * s;
+        d->rect(d->ctx, px + 20 * s, y, pw - 40 * s, 2.0f * s, 1, 1, 1, 0.15f, 0);
+        y += 14 * s;
+        txt(px + 30 * s, y, m.note.empty() ? m.help : m.note, fs * 0.9f, m.note.empty() ? 0.85f : 0.45f, m.note.empty() ? 0.85f : 1.0f, m.note.empty() ? 0.85f : 0.85f, 0);
+        y += 44 * s;
+        txt(px + 30 * s, y, "Up / Down: choose     Left / Right: change     Back: close", fs * 0.8f, 0.6f, 0.65f, 0.7f, 0);
+        y += 32 * s;
+        txt(px + 30 * s, y, "Changes work right away and are saved.", fs * 0.8f, 0.6f, 0.65f, 0.7f, 0);
+    } catch (...) {
+    }
+}
+
+void menu_init(const vise_host_api_v1* host)
+{
+    g_menu = new SettingsMenu();
+    auto& m = *g_menu;
+    const vise::Host api(host);
+    m.have_hud = hostx::read_ops(host, hostx::kHudOffset, 4, m.hud) && m.hud.add && m.hud.remove && api.has_capability("overlay_draw");
+    m.have_pause = m.have_hud && hostx::read_ops(host, hostx::kPauseOffset, 5, m.pause) && m.pause.add && m.pause.remove &&
+                   m.pause.set_active && m.pause.restore && api.has_capability("pause_menu");
+    if (m.have_hud && m.hud.add(host->ctx, &menu_on_hud, nullptr, &m.hud_handle) != VISE_OK) m.have_hud = m.have_pause = false;
+    // Like the radio mod: add the pause row on the first script tick, not during load.
+    m.pending_register = m.have_pause;
+    m.ini_stamp = ini_file_stamp();
+    if (!m.have_hud) logf("settings page: this VISE has no overlay drawing; edit tobii-first-person.ini instead (changes apply while playing)");
+    else if (!m.have_pause) logf("settings page: no pause menu support in this VISE; open it with the menu key (%s)", "PageUp");
+}
+
+void menu_close(bool restore_focus)
+{
+    auto& m = *g_menu;
+    if (!m.open) return;
+    m.open = false;
+    m.pads.stop();
+    if (m.have_pause && vise_handle_valid(m.entry)) {
+        if (!restore_focus || m.pause.restore(g->host.get()->ctx, m.entry) != VISE_OK)
+            m.pause.set_active(g->host.get()->ctx, m.entry, 0);
+    }
+    menu_publish();
+    logf("settings page closed");
+}
+
+// Runs every script tick, also while paused.
+void menu_tick(float dt, bool paused, bool focused)
+{
+    if (!g_menu) return;
+    auto& m = *g_menu;
+    m.clock += dt;
+    void* ctx = g->host.get()->ctx;
+
+    if (m.pending_register) {
+        m.pending_register = false;
+        static constexpr char label[] = "Tobii Look Settings";
+        const hostx::PauseEntry e{sizeof(hostx::PauseEntry), 0, {label, sizeof(label) - 1}, &menu_on_select, &menu_on_command, nullptr};
+        if (m.pause.add(ctx, &e, &m.entry) == VISE_OK && m.entry.id) logf("settings page: added \"Tobii Look Settings\" to the pause menu");
+        else { m.have_pause = false; logf("settings page: could not add a pause menu row; use the menu key (PageUp)"); }
+    }
+
+    // Hand edits to the .ini apply while playing.
+    m.watch_clock += dt;
+    if (m.watch_clock > 1.0) {
+        m.watch_clock = 0.0;
+        const int64_t st = ini_file_stamp();
+        if (st && st != m.ini_stamp) {
+            m.ini_stamp = st;
+            apply_ini_text(read_or_create_config(g->dir), true);
+            logf("settings: .ini changed, applied");
+            show_hint("Settings applied");
+        }
+    }
+
+    // Open: from the pause menu row, or the menu key (if no pause row).
+    const bool hk = focused && !m.have_pause && m.have_hud && key_down(0x21);   // PageUp
+    if (hk && !m.hotkey_down) { if (m.open) menu_close(false); else m.open_req = true; }
+    m.hotkey_down = hk;
+    if (m.open_req.exchange(false) && !m.open) {
+        if (m.have_pause) m.pause.set_active(ctx, m.entry, 1);
+        m.open = true;
+        m.accept_req = 0;
+        m.back_req = 0;
+        m.prev = {};
+        m.prev.accept = m.prev.back = true;
+        m.own_back_at = -1.0;
+        m.pads.start();
+        logf("settings page opened");
+    }
+    if (!m.open) { if (m.show) menu_publish(); return; }
+    if (m.have_pause && !paused) { menu_close(false); return; }   // game unpaused under us
+
+    // Buttons: keyboard + pads (edges), with hold-to-repeat for up/down/left/right.
+    tfp::MenuButtons b = m.pads.poll();
+    if (focused) {
+        b.up |= key_down(VK_UP) || key_down('W');
+        b.down |= key_down(VK_DOWN) || key_down('S');
+        b.left |= key_down(VK_LEFT) || key_down('A');
+        b.right |= key_down(VK_RIGHT) || key_down('D');
+        b.accept |= key_down(VK_RETURN) || key_down(VK_SPACE);
+        b.back |= key_down(VK_ESCAPE) || key_down(VK_BACK);
+    }
+    const auto edge = [&](bool now, bool before) { return now && !before; };
+    int vert = 0, horiz = 0;
+    if (edge(b.up, m.prev.up)) vert = -1;
+    if (edge(b.down, m.prev.down)) vert = 1;
+    if (edge(b.left, m.prev.left)) horiz = -1;
+    if (edge(b.right, m.prev.right)) horiz = 1;
+    const bool held = b.up || b.down || b.left || b.right;
+    if (vert || horiz) m.repeat = 0.40f;
+    else if (held) {
+        m.repeat -= dt;
+        if (m.repeat <= 0.0f) {
+            m.repeat = 0.09f;
+            vert = b.up ? -1 : b.down ? 1 : 0;
+            horiz = vert ? 0 : (b.left ? -1 : b.right ? 1 : 0);
+        }
+    }
+    bool accept = edge(b.accept, m.prev.accept);
+    bool back = edge(b.back, m.prev.back);
+    m.prev = b;
+    if (m.accept_req.exchange(0) > 0) accept = true;
+    if (accept) {
+        if (m.clock - m.last_accept < 0.25) accept = false;   // same press seen twice
+        else m.last_accept = m.clock;
+    }
+
+    // Back: the game's own Back command closes at once. A Back key or button we saw
+    // ourselves closes only if the game's command does not come (so one press never
+    // closes both our page and the pause menu).
+    if (back && !m.have_pause) { menu_close(false); return; }
+    if (m.back_req.exchange(0) > 0) { menu_close(true); return; }
+    if (back && m.own_back_at < 0.0) m.own_back_at = m.clock;
+    if (m.own_back_at >= 0.0 && m.clock - m.own_back_at > 0.3) { m.own_back_at = -1.0; menu_close(true); return; }
+    const int n = static_cast<int>(tfp::menu_rows().size());
+    if (vert) m.cursor.move(vert, n);
+    if (horiz) menu_change(horiz, false);
+    else if (accept) menu_change(1, true);
+    menu_publish();
+}
+
+void menu_shutdown()
+{
+    if (!g_menu) return;
+    g_menu->pads.stop();
+    if (g_menu->have_hud && vise_handle_valid(g_menu->hud_handle)) g_menu->hud.remove(g->host.get()->ctx, g_menu->hud_handle);
+    if (g_menu->have_pause && vise_handle_valid(g_menu->entry)) g_menu->pause.remove(g->host.get()->ctx, g_menu->entry);
+    delete g_menu;
+    g_menu = nullptr;
+}
+
 void VISE_CALL on_tick(void*, double dt_d)
 {
     try {
@@ -509,6 +1019,7 @@ void VISE_CALL on_tick(void*, double dt_d)
         g->last_timer = gt;
         const float ft = inv.call<float>(N::MISC::GET_FRAME_TIME);
         const bool paused = ft <= 0.0f || g->timer_still > 0.15;
+        menu_tick(dt, paused, focused);
         if (paused) return;   // never touch the camera while paused
 
         const tfp::TrackerSample s = g->trackers.latest();
@@ -698,6 +1209,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
             return st;
         }
         g->tick = h;
+        menu_init(host);
+        if (g_menu) g_menu->ini_text = read_or_create_config(g->dir);
         return VISE_OK;
     } catch (...) {
         return VISE_ERR_INTERNAL;
@@ -709,6 +1222,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     try {
         if (!g || g->host.get() != host) return;
         if (vise_handle_valid(g->tick)) g->host.unregister_tick(g->tick);
+        menu_shutdown();
         g->trackers.stop();
         // Give back any offset still on the camera.
         const vise::game::NativeInvoker inv(g->host);
@@ -730,4 +1244,5 @@ extern "C" void tfp_test_push(float yaw, float pitch, bool gaze, float gx, float
     if (gaze) g->trackers.push_gaze(tfp::Gaze{true, gx, gy}, "tobii");
 }
 extern "C" float tfp_test_applied_yaw() { return g ? g->applied.yaw : 0.0f; }
+extern "C" void tfp_test_set_mouse(void (*fn)(long, long)) { g_test_mouse = fn; }
 #endif
