@@ -18,6 +18,7 @@
 #include "config.hpp"
 #include "pad_input.hpp"
 #include "settings_menu.hpp"
+#include "menu_window.hpp"
 #include "look_math.hpp"
 #include "trackers.hpp"
 
@@ -47,7 +48,7 @@
 namespace {
 
 constexpr const char* kName = "tobii-first-person";
-constexpr const char* kVersion = "0.4.2-test";
+constexpr const char* kVersion = "0.4.3-test";
 constexpr float kPi = 3.14159265358979f;
 constexpr float kDegToRad = kPi / 180.0f;
 
@@ -408,18 +409,18 @@ void vehicle_mouse(const vise::game::NativeInvoker& inv, const tfp::Offset& want
     }
     v.seen_y += moved_h;
     v.seen_p += moved_p;
-    v.resume = std::min(1.0f, v.resume + dt / std::max(g->cfg.vehicle_return_time_s, 0.05f));
+    v.resume = std::min(1.0f, v.resume + dt / std::max(g->cfg.resume_time_s, 0.05f));
     const float lim = g->cfg.vehicle_max_yaw + 10.0f;
     const float target_h = tfp::clampf(tfp::wrap180(v.applied_yaw + want.yaw), -lim, lim);
     const float target_p = tfp::clampf(v.applied_pitch + want.pitch, -60.0f, 60.0f);
     float dyaw = tfp::wrap180(target_h - h);
     float dpitch = target_p - p;
-    if (std::fabs(dyaw) < 0.3f) dyaw = 0.0f;            // close enough: don't twitch
-    if (std::fabs(dpitch) < 0.3f) dpitch = 0.0f;
+    if (std::fabs(dyaw) < 0.15f) dyaw = 0.0f;           // close enough: don't twitch
+    if (std::fabs(dpitch) < 0.15f) dpitch = 0.0f;
     const float fade = tfp::smoothstep01(v.resume);
-    const float max_move = g->cfg.max_speed_deg_s * 0.5f * std::max(fade, 0.03f) * dt;
-    dyaw = tfp::clampf(dyaw * 0.35f, -max_move, max_move);
-    dpitch = tfp::clampf(dpitch * 0.35f, -max_move, max_move);
+    const float max_move = g->cfg.max_speed_deg_s * std::max(fade, 0.05f) * dt;
+    dyaw = tfp::clampf(dyaw * 0.45f, -max_move, max_move);
+    dpitch = tfp::clampf(dpitch * 0.45f, -max_move, max_move);
     if (dyaw != 0.0f || dpitch != 0.0f) {
         send_mouse_deg(dyaw, dpitch, v.cx, v.cy);
         v.last_dyaw = dyaw;
@@ -442,9 +443,9 @@ void vehicle_mouse(const vise::game::NativeInvoker& inv, const tfp::Offset& want
     const int ry = learn(v.sent_y, v.seen_y, v.cx, "left/right");
     learn(v.sent_p, v.seen_p, v.cy, "up/down");
     if (ry == -1 && ++v.dead >= 6) {
-        logf("vehicle: mouse moves do not turn this camera; leaving it alone in this vehicle");
-        show_hint("Can't steer this car's camera");
-        vehicle_stage(VehMode::Unknown);
+        logf("vehicle: mouse moves are not turning the camera right now; trying again in a moment");
+        v.dead = 0;
+        vehicle_stage(VehMode::Cooldown);
     } else if (ry == 1) {
         v.dead = 0;
     }
@@ -474,7 +475,7 @@ void drive_vehicle_camera(const vise::game::NativeInvoker& inv, const tfp::Offse
                 // writing "2 degrees" twice moved the camera 10 degrees each time,
                 // either way). So we turn it like a player would: small mouse moves,
                 // stacked on top of your stick.
-                if (g_vc.cx == 0.0f) { g_vc.cx = -g->cfg.mouse_counts_per_degree; g_vc.cy = -g->cfg.mouse_counts_per_degree; }
+                if (g_vc.cx == 0.0f) { g_vc.cx = -20.0f; g_vc.cy = -20.0f; }   // about right for GTA VI at default mouse speed (in-game logs)
                 g_vc.prev_h = h; g_vc.prev_p = p;
                 g_vc.resume = -1.0f;                 // first tick: base = where the camera is now
                 logf("vehicle: steering with mouse moves (%.1f counts per degree)", -g_vc.cx);
@@ -672,6 +673,7 @@ struct SettingsMenu {
     double last_accept = -10.0;
     double clock = 0.0;
     bool hotkey_down = false;
+    bool window_started = false;
     double own_back_at = -1.0;            // our own Back press, waiting for the game's Back
     // what the overlay draws (copied under the lock)
     std::mutex mu;
@@ -746,13 +748,19 @@ void menu_publish()
     tfp::Config shown = g->cfg;
     shown.enabled = g->on && g->cfg.enabled;
     const auto& rs = tfp::menu_rows();
-    std::lock_guard<std::mutex> lk(m.mu);
-    m.show = m.open;
-    m.rows.clear();
-    for (const auto& r : rs) m.rows.emplace_back(r.label, tfp::row_value(r, shown));
-    m.selected = m.cursor.index;
-    m.help = rs[static_cast<size_t>(m.cursor.index)].help;
-    if (m.clock > m.note_until) m.note.clear();
+    tfp::MenuView v;
+    {
+        std::lock_guard<std::mutex> lk(m.mu);
+        if (m.clock > m.note_until) m.note.clear();
+        v.visible = m.open;
+        v.help = m.note.empty() ? rs[static_cast<size_t>(m.cursor.index)].help : m.note;
+        v.help_is_note = !m.note.empty();
+    }
+    v.title = "TOBII LOOK SETTINGS";
+    for (const auto& r : rs) v.rows.emplace_back(r.label, tfp::row_value(r, shown));
+    v.selected = m.cursor.index;
+    v.footer = {"Up / Down: choose      Left / Right or X: change", "Circle: back      Changes work right away and are saved"};
+    tfp::menu_window_show(v);
 }
 
 void menu_change(int dir, bool accept)
@@ -805,66 +813,18 @@ int32_t VISE_CALL menu_on_command(void*, vise_handle_t h, const hostx::PauseComm
     return 1;   // while our page is open, the game's menu behind it stays still
 }
 
-void VISE_CALL menu_on_hud(void*, const hostx::DrawApi* d)
-{
-    try {
-        if (!g_menu || !d || d->size < sizeof(hostx::DrawApi) || !d->rect || !d->text) return;
-        auto& m = *g_menu;
-        std::unique_lock<std::mutex> lk(m.mu, std::try_to_lock);
-        if (!lk.owns_lock() || !m.show) return;
-        const float W = d->viewport_width, H = d->viewport_height;
-        const float s = std::max(0.75f, H / 1080.0f);           // scale with the screen
-        float base_w = 0.0f, base_h = 0.0f;                      // font size in pixels at scale 1
-        if (d->measure) d->measure(d->ctx, vise_str_view_t{"Ag", 2}, 1.0f, &base_w, &base_h);
-        const float fs = (24.0f * s) / (base_h > 1.0f ? base_h : 13.0f);   // big, easy-to-read text
-        const float row_h = 34.0f * s;
-        const float pw = 760.0f * s;
-        const float ph = row_h * static_cast<float>(m.rows.size()) + 200.0f * s;
-        const float px = W - pw - 60.0f * s, py = std::max(20.0f * s, (H - ph) * 0.5f);
-        const auto txt = [&](float x, float y, const std::string& t, float scale, float r, float gg, float b, int align) {
-            d->text(d->ctx, x, y, vise_str_view_t{t.data(), t.size()}, scale, r, gg, b, 1.0f, align);
-        };
-        d->rect(d->ctx, px, py, pw, ph, 0.05f, 0.06f, 0.08f, 0.94f, 10.0f * s);
-        d->rect(d->ctx, px, py, pw, 6.0f * s, 0.30f, 0.85f, 0.75f, 1.0f, 3.0f * s);
-        txt(px + 28 * s, py + 22 * s, "TOBII LOOK SETTINGS", fs * 1.2f, 1, 1, 1, 0);
-        float y = py + 76 * s;
-        for (size_t i = 0; i < m.rows.size(); ++i) {
-            const bool sel = static_cast<int>(i) == m.selected;
-            if (sel) d->rect(d->ctx, px + 14 * s, y - 4 * s, pw - 28 * s, row_h, 0.30f, 0.85f, 0.75f, 0.22f, 6.0f * s);
-            const float c = sel ? 1.0f : 0.85f;
-            txt(px + 30 * s, y, m.rows[i].first, fs, c, c, c, 0);
-            if (!m.rows[i].second.empty()) {
-                const std::string v = sel ? "<  " + m.rows[i].second + "  >" : m.rows[i].second;
-                txt(px + pw - 30 * s, y, v, fs, sel ? 0.45f : 0.75f, sel ? 1.0f : 0.9f, sel ? 0.85f : 0.85f, 2);
-            }
-            y += row_h;
-        }
-        y += 10 * s;
-        d->rect(d->ctx, px + 20 * s, y, pw - 40 * s, 2.0f * s, 1, 1, 1, 0.15f, 0);
-        y += 14 * s;
-        txt(px + 30 * s, y, m.note.empty() ? m.help : m.note, fs * 0.9f, m.note.empty() ? 0.85f : 0.45f, m.note.empty() ? 0.85f : 1.0f, m.note.empty() ? 0.85f : 0.85f, 0);
-        y += 44 * s;
-        txt(px + 30 * s, y, "Up / Down: choose     Left / Right: change     Back: close", fs * 0.8f, 0.6f, 0.65f, 0.7f, 0);
-        y += 32 * s;
-        txt(px + 30 * s, y, "Changes work right away and are saved.", fs * 0.8f, 0.6f, 0.65f, 0.7f, 0);
-    } catch (...) {
-    }
-}
-
 void menu_init(const vise_host_api_v1* host)
 {
     g_menu = new SettingsMenu();
     auto& m = *g_menu;
     const vise::Host api(host);
-    m.have_hud = hostx::read_ops(host, hostx::kHudOffset, 4, m.hud) && m.hud.add && m.hud.remove && api.has_capability("overlay_draw");
-    m.have_pause = m.have_hud && hostx::read_ops(host, hostx::kPauseOffset, 5, m.pause) && m.pause.add && m.pause.remove &&
+    m.have_hud = true;   // our own window (Windows); kept as a flag for the hotkey fallback
+    m.have_pause = hostx::read_ops(host, hostx::kPauseOffset, 5, m.pause) && m.pause.add && m.pause.remove &&
                    m.pause.set_active && m.pause.restore && api.has_capability("pause_menu");
-    if (m.have_hud && m.hud.add(host->ctx, &menu_on_hud, nullptr, &m.hud_handle) != VISE_OK) m.have_hud = m.have_pause = false;
     // Like the radio mod: add the pause row on the first script tick, not during load.
     m.pending_register = m.have_pause;
     m.ini_stamp = ini_file_stamp();
-    if (!m.have_hud) logf("settings page: this VISE has no overlay drawing; edit tobii-first-person.ini instead (changes apply while playing)");
-    else if (!m.have_pause) logf("settings page: no pause menu support in this VISE; open it with the menu key (%s)", "PageUp");
+    if (!m.have_pause) logf("settings page: no pause menu support in this VISE; open it with PageUp");
 }
 
 void menu_close(bool restore_focus)
@@ -923,9 +883,17 @@ void menu_tick(float dt, bool paused, bool focused)
         m.prev.accept = m.prev.back = true;
         m.own_back_at = -1.0;
         m.pads.start();
-        logf("settings page opened");
+#ifdef _WIN32
+        if (!m.window_started) {
+            HWND fg = GetForegroundWindow();
+            DWORD pid = 0;
+            if (fg) GetWindowThreadProcessId(fg, &pid);
+            if (fg && pid == GetCurrentProcessId()) { tfp::menu_window_start(fg); m.window_started = true; }
+        }
+#endif
+        logf("settings page opened (%s)", m.window_started ? "panel shown" : "game window not found");
     }
-    if (!m.open) { if (m.show) menu_publish(); return; }
+    if (!m.open) return;
     if (m.have_pause && !paused) { menu_close(false); return; }   // game unpaused under us
 
     // Buttons: keyboard + pads (edges), with hold-to-repeat for up/down/left/right.
@@ -981,7 +949,7 @@ void menu_shutdown()
 {
     if (!g_menu) return;
     g_menu->pads.stop();
-    if (g_menu->have_hud && vise_handle_valid(g_menu->hud_handle)) g_menu->hud.remove(g->host.get()->ctx, g_menu->hud_handle);
+    tfp::menu_window_stop();
     if (g_menu->have_pause && vise_handle_valid(g_menu->entry)) g_menu->pause.remove(g->host.get()->ctx, g_menu->entry);
     delete g_menu;
     g_menu = nullptr;
