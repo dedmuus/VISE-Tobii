@@ -62,4 +62,4 @@ jobs:
         run: |
           $ver = (Get-Content VERSION).Trim()
           gh release delete "v$ver" --yes --cleanup-tag 2>$null
-          gh release create "v$ver" build/Release/tobii-first-person.asi --title "Tobii First Person v$ver" --notes-file RELEASE_NOTES.md
+          gh release create "v$ver" build/Release/tobii-first-person.asi --title "VISE Tobii v$ver" --notes-file "docs/releases/v$ver.md"

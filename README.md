@@ -1,95 +1,187 @@
-# Tobii First Person for VISE
+<p align="center">
+  <img src="docs/images/banner.svg" alt="VISE Tobii: look around in GTA VI first person with your eyes and head" width="100%">
+</p>
 
-Look around in GTA VI's first-person view with a **Tobii eye tracker** (Eye Tracker 5 or 4C).
-The default look style works like Star Citizen's Tobii look: your head and your eyes are blended
-(half each by default), looking toward the edge in the same direction you turn your head boosts the turn,
-small movements in the middle are ignored, and "straight ahead" slowly re-learns itself.
-Look back at the middle and the view comes back.
+<p align="center">
+  <a href="../../releases/latest"><b>⬇️ Download</b></a> &nbsp;·&nbsp;
+  <a href="#-install"><b>📦 Install</b></a> &nbsp;·&nbsp;
+  <a href="#-settings"><b>⚙️ Settings</b></a> &nbsp;·&nbsp;
+  <a href="#-problems"><b>🛠️ Problems</b></a>
+</p>
 
-It works with the **First-Person View** in the [VISE](https://github.com/letilav0/VISE) menu,
-both the native mode and the "Scripted Eye Cam" mode. Your mouse or controller still works as normal;
-the head movement is added on top.
+<br>
 
-> **Status: test version (0.2.0).** It has passed offline tests but has not been tried in the game yet.
+## 👀 What is this?
 
-## What you need
+A mod for **GTA VI** on PC.
 
-- GTA VI 1.0.2.1 on PC with a VISE runner (tested against VISE's 0.4.0 interface, so 0.4.0 or newer)
-- A Tobii Eye Tracker 5 (or 4C with the Tobii Experience driver)
-- **Tobii Experience** installed and running, and the tracker set up in it (calibrated, head tracking on)
+It lets you **look around in first person** with a **Tobii eye tracker**.
 
-## Install
+- Turn your **head** a little. The camera turns further.
+- Look toward the **edge of the screen**. The view follows.
+- Look back at the **middle**. The view comes back.
 
-1. Download `tobii-first-person.asi` from the [latest release](../../releases/latest).
-2. Close the game.
-3. Copy `tobii-first-person.asi` into your runner's `plugins` folder (the same folder as your other `.asi` mods).
-4. Start the game, load your save, open the VISE menu and turn on **First-Person View**.
-5. Sit normally and look at the middle of the screen for a second. The mod sets "straight ahead" automatically.
+It feels like the Tobii look in **Star Citizen**.
 
-First run creates `plugins\tobii-first-person\tobii-first-person.ini` (settings) and `tobii-first-person.log`.
+Your mouse and controller still work as normal.
 
-## Keys
+> [!NOTE]
+> This is a **test version**. It has passed offline tests, but it is new. Please tell us how it feels.
+
+<br>
+
+## 🧠 How it works
+
+<p align="center">
+  <img src="docs/images/how-it-works.svg" alt="1. The tracker reads your eyes and head. 2. This mod smooths and blends them. 3. The game camera turns." width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/images/look-mix.svg" alt="Head gives up to half the turn, eyes give up to half. Together up to 120 degrees each way. Look and turn the same way for a boost." width="100%">
+</p>
+
+<br>
+
+## ✅ What you need
+
+| | What | Where to get it |
+| :-: | :-- | :-- |
+| 1 | **GTA VI** on PC (version 1.0.2.1) | — |
+| 2 | **VISE** (the mod loader) | [VISE releases](https://github.com/letilav0/VISE/releases/latest) |
+| 3 | **Tobii Eye Tracker 5** (or 4C) | [Tobii Eye Tracker 5](https://gaming.tobii.com/product/eye-tracker-5/) |
+| 4 | **Tobii Experience** (the Tobii app) | [Tobii setup page](https://gaming.tobii.com/getstarted/) |
+| 5 | **This mod** | [Latest release](../../releases/latest) |
+
+> [!TIP]
+> In **Tobii Experience**, run the **calibration** and turn **head tracking on**.
+
+<br>
+
+## 📦 Install
+
+1. **Close** the game.
+2. **Download** `tobii-first-person.asi` from the [latest release](../../releases/latest).
+3. **Copy** it into your runner's **`plugins`** folder.
+   This is the same folder as your other `.asi` mods.
+4. **Start** the game and load your save.
+5. Open the **VISE menu**. Turn on **First-Person View**.
+6. **Look** at the middle of the screen for one second.
+   The mod learns where "straight ahead" is.
+
+That's it. 🎉
+
+<br>
+
+## ⌨️ Keys
 
 | Key | What it does |
-| --- | --- |
-| **End** | Turn the look-around on or off |
-| **Home** | Recentre: press it while looking at the middle of the screen |
+| :-: | :-- |
+| **End** | Turn the mod **on / off** |
+| **Home** | **Recentre** (look at the middle first) |
 
-You can change both in the settings file.
+You can change the keys in the settings file.
 
-## Settings
+<br>
 
-Open `plugins\tobii-first-person\tobii-first-person.ini` in Notepad, change a value, save, and restart the game.
-The most useful ones:
+## ⚙️ Settings
 
-| Setting | Default | What it does |
-| --- | --- | --- |
-| `look_style` | starcitizen | `classic` = head look, eyes only nudge at the screen edges |
-| `input_mix` | 0.5 | Like Star Citizen's Input Mix: 1 = head only, 0 = eyes only |
-| `camera_boost` | 1.0 | Extra head sensitivity when eyes and head go the same way (0 = off) |
-| `center_stabilization` | 0.4 | Bigger steady zone in the middle (0..1) |
-| `auto_center` | 1 | Slowly re-learns where straight ahead is |
-| `max_yaw` | 120 | How far (degrees) the camera can turn left/right |
-| `head_range_yaw` | 25 | How far you turn your head for that full turn. Lower = more sensitive |
-| `max_pitch` / `head_range_pitch` | 50 / 15 | The same for up/down |
-| `curve` | 1.4 | Higher = calmer near the middle, faster near the edge |
-| `eye_tracking` | 1 | 0 = head only |
-| `eye_smoothing` | 0.20 | Like Gaze Responsiveness: lower = more responsive |
-| `head_smoothing` | 0.07 | Higher = smoother but slower |
-| `in_vehicles` | 1 | 0 = off while driving |
-| `pause_while_aiming` | 1 | View eases back to centre while you aim |
-| `activate` | first_person | `always` = also in third person |
-| `invert_yaw` / `invert_pitch` | 0 | Set to 1 if the camera turns the wrong way |
+The settings file is made the first time you play:
 
-## Where the head data comes from
+```
+plugins\tobii-first-person\tobii-first-person.ini
+```
 
-- **Tobii (default):** the mod loads `tobii_stream_engine.dll` from your PC. It looks in the Tobii and opentrack
-  program folders and next to the `.asi`. This project does not include any Tobii files.
-- **opentrack (backup):** if you use [opentrack](https://github.com/opentrack/opentrack) (for Tobii or a webcam), set its
-  output to **UDP over network**, address `127.0.0.1`, port `4242`. The mod listens there automatically.
+**To change a setting:**
 
-## Problems?
+1. Open the file in **Notepad**.
+2. Change the number.
+3. **Save**, then **restart** the game.
 
-| Problem | Try this |
-| --- | --- |
-| Nothing happens | Open `tobii-first-person.log`. If it says `tobii_stream_engine.dll not found`, install opentrack (it includes that file) or use opentrack's UDP output as above. |
-| Log says `idle: not in first person` while you are in first person | Set `activate=always` |
-| Camera does not move but the log says `active` | Set `camera_call=set`. If that does not help, set `method=mouse` |
-| Camera turns the wrong way | Set `invert_yaw=1` (or `invert_pitch=1`) |
-| Too twitchy | Raise `head_deadzone`, `head_smoothing`, or set `eye_tracking=0` |
+### The main ones
 
-To report a problem, set `debug_log_seconds=2`, play for a minute, and attach `tobii-first-person.log`.
+| Setting | Start value | What it does |
+| :-- | :-: | :-- |
+| `input_mix` | `0.5` | `1` = head only. `0` = eyes only. |
+| `camera_boost` | `1.0` | Extra turn when you look and turn the same way. `0` = off. |
+| `center_stabilization` | `0.4` | Bigger = calmer in the middle. |
+| `auto_center` | `1` | Fixes "straight ahead" over time. `0` = off. |
+| `max_yaw` | `120` | Biggest turn left / right (degrees). |
+| `max_pitch` | `50` | Biggest turn up / down (degrees). |
+| `eye_smoothing` | `0.20` | Lower = eyes feel quicker. |
+| `in_vehicles` | `1` | `0` = off while driving. |
+| `pause_while_aiming` | `1` | View goes back to centre when you aim. |
 
-## How it works
+### More settings
 
-Each game tick the mod reads the newest head pose (and gaze point) on a background thread, shapes it with a
-deadzone and curve, smooths it, and adds only the change since last tick to the gameplay camera's relative
-heading and pitch. Because it only adds changes, your own mouse/stick movement is never overwritten, and the
-offset is removed again when first person ends, the game pauses, you aim, or tracking is lost.
+| Setting | Start value | What it does |
+| :-- | :-: | :-- |
+| `look_style` | `starcitizen` | `classic` = head look, eyes only at the edges. |
+| `head_range_yaw` | `25` | Lower = head is more sensitive. |
+| `head_smoothing` | `0.07` | Higher = smoother, but slower. |
+| `eye_tracking` | `1` | `0` = head only. |
+| `invert_yaw` | `0` | `1` = flip left / right. |
+| `invert_pitch` | `0` | `1` = flip up / down. |
+| `activate` | `first_person` | `always` = also in third person. |
+| `toggle_key` | `End` | Key for on / off. |
+| `recenter_key` | `Home` | Key for recentre. |
 
-## Build
+<br>
 
-Windows (Visual Studio 2022):
+## 🔌 Where the tracking data comes from
+
+**Tobii (normal way)**
+
+- The mod uses the Tobii software on your PC.
+- This project does **not** include any Tobii files.
+
+**opentrack (backup)**
+
+- [opentrack](https://github.com/opentrack/opentrack/releases) works too. It also works with webcams.
+- In opentrack, set **Output** to **UDP over network**.
+- Address: `127.0.0.1` · Port: `4242`
+
+<br>
+
+## 🛠️ Problems
+
+First, open the log file:
+
+```
+plugins\tobii-first-person\tobii-first-person.log
+```
+
+| What you see | What to do |
+| :-- | :-- |
+| Log says **`not found`** | Install [opentrack](https://github.com/opentrack/opentrack/releases). It includes the Tobii file the mod needs. |
+| Log says **`not in first person`**, but you are | Set `activate=always` |
+| Log says **`active`**, but the camera does not move | Set `camera_call=set`. Still nothing? Set `method=mouse`. |
+| Camera turns the **wrong way** | Set `invert_yaw=1` (or `invert_pitch=1`) |
+| Too **twitchy** | Raise `center_stabilization` or `eye_smoothing` |
+| Too **slow** | Lower `head_range_yaw` |
+
+**Reporting a problem?**
+
+1. Set `debug_log_seconds=2` in the settings.
+2. Play for one minute.
+3. [Open an issue](../../issues) and attach the log file.
+
+<br>
+
+## 🔒 Privacy
+
+- Eye and head data **stays on your PC**.
+- Nothing is saved or sent anywhere.
+
+<br>
+
+## 🧰 For developers
+
+<details>
+<summary><b>Build it yourself</b></summary>
+
+<br>
+
+**Windows** (Visual Studio 2022):
 
 ```
 git clone --branch v0.4.0 --depth 1 https://github.com/letilav0/VISE vise-sdk-src
@@ -97,14 +189,40 @@ cmake -S . -B build -A x64 -DVISE_ROOT=vise-sdk-src
 cmake --build build --config Release
 ```
 
-Tests run on Linux too: `cmake -S . -B build -DTFP_TESTS_ONLY=ON -DVISE_ROOT=vise-sdk-src` then run
-`tfp_tests` and `tfp_fake_host_test` (the real plugin against a fake VISE host and camera).
+**Tests** (Linux or Windows):
 
-## Credits
+```
+cmake -S . -B build -DTFP_TESTS_ONLY=ON -DVISE_ROOT=vise-sdk-src
+cmake --build build
+build/tfp_tests
+build/tfp_fake_host_test
+```
 
-- [VISE](https://github.com/letilav0/VISE) by letilav0 (MIT): the plugin runner and SDK
-- Camera natives and first-person research from the VISE project and its credited sources
-- [opentrack](https://github.com/opentrack/opentrack) for the UDP protocol and its Tobii input
+`tfp_fake_host_test` runs the real mod against a fake game camera.
 
-Tobii is a trademark of Tobii AB. This is an unofficial fan mod and is not made or endorsed by Tobii or Rockstar Games.
-Tobii's Stream Engine is used under Tobii's own terms for personal, interactive use: no eye-tracking data is stored or sent anywhere.
+</details>
+
+<details>
+<summary><b>How the camera is moved</b></summary>
+
+<br>
+
+- A background thread reads the newest head pose and gaze point.
+- Each game tick, the mod works out the wanted turn.
+- It adds **only the change** since the last tick to the camera.
+- So your own mouse or stick movement is never overwritten.
+- When first person ends, or you pause or aim, the turn eases back to zero.
+
+</details>
+
+<br>
+
+## 💜 Credits
+
+- [VISE](https://github.com/letilav0/VISE) by letilav0 — the mod loader and SDK (MIT)
+- [opentrack](https://github.com/opentrack/opentrack) — UDP head-tracking protocol
+- Look style inspired by **Star Citizen**'s Tobii support
+
+<br>
+
+<sub>Tobii is a trademark of Tobii AB. Star Citizen is a trademark of Cloud Imperium Games. GTA VI is a trademark of Rockstar Games. This is an unofficial fan mod. It is not made or endorsed by any of them. Released under the [MIT License](LICENSE).</sub>

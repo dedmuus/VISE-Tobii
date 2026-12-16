@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="How it works: Tobii eye tracker, then this mod, then the game camera">
+  <rect width="1200" height="300" rx="24" fill="#f7f5ff"/>
+  <g font-family="Verdana, Tahoma, Arial, sans-serif" text-anchor="middle">
+    <!-- step 1 -->
+    <rect x="40" y="60" width="300" height="180" rx="20" fill="#ffffff" stroke="#2a1745" stroke-width="4"/>
+    <rect x="110" y="95" width="160" height="22" rx="11" fill="#2a1745"/>
+    <circle cx="160" cy="106" r="5" fill="#ff5f5f"/><circle cx="220" cy="106" r="5" fill="#ff5f5f"/>
+    <text x="190" y="165" font-size="30" font-weight="700" fill="#14122b">1. Tracker</text>
+    <text x="190" y="205" font-size="22" fill="#3d3a55">reads eyes + head</text>
+    <!-- arrow -->
+    <path d="M360 150 H440" stroke="#5a2a8a" stroke-width="8" stroke-linecap="round"/>
+    <path d="M425 132 L448 150 L425 168" fill="none" stroke="#5a2a8a" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- step 2 -->
+    <rect x="460" y="60" width="300" height="180" rx="20" fill="#ffffff" stroke="#2a1745" stroke-width="4"/>
+    <g stroke="#14122b" stroke-width="5" stroke-linecap="round"><path d="M570 92 H650"/><path d="M570 114 H650"/><path d="M570 136 H650"/></g>
+    <circle cx="595" cy="92" r="9" fill="#5ee7ff" stroke="#14122b" stroke-width="3"/><circle cx="630" cy="114" r="9" fill="#ffcf6b" stroke="#14122b" stroke-width="3"/><circle cx="585" cy="136" r="9" fill="#5ee7ff" stroke="#14122b" stroke-width="3"/>
+    <text x="610" y="190" font-size="30" font-weight="700" fill="#14122b">2. This mod</text>
+    <text x="610" y="225" font-size="22" fill="#3d3a55">smooths + blends</text>
+    <!-- arrow -->
+    <path d="M780 150 H860" stroke="#5a2a8a" stroke-width="8" stroke-linecap="round"/>
+    <path d="M845 132 L868 150 L845 168" fill="none" stroke="#5a2a8a" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- step 3 -->
+    <rect x="880" y="60" width="280" height="180" rx="20" fill="#ffffff" stroke="#2a1745" stroke-width="4"/>
+    <rect x="975" y="90" width="70" height="46" rx="8" fill="#ffcf6b" stroke="#14122b" stroke-width="3"/>
+    <path d="M1045 103 l22 -10 v40 l-22 -10z" fill="#ffcf6b" stroke="#14122b" stroke-width="3" stroke-linejoin="round"/>
+    <text x="1020" y="185" font-size="30" font-weight="700" fill="#14122b">3. Camera</text>
+    <text x="1020" y="222" font-size="22" fill="#3d3a55">turns in game</text>
+  </g>
+</svg>
