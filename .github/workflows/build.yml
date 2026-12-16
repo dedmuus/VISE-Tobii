@@ -1,0 +1,65 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get VISE SDK (v0.4.0, ABI 1.1)
+        uses: actions/checkout@v4
+        with:
+          repository: letilav0/VISE
+          ref: v0.4.0
+          persist-credentials: false
+          path: vise-sdk-src
+      - name: Unit + fake-host tests
+        run: |
+          cmake -S . -B build -DTFP_TESTS_ONLY=ON -DVISE_ROOT="$GITHUB_WORKSPACE/vise-sdk-src" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+          mkdir -p run && cd run
+          ../build/tfp_tests
+          ../build/tfp_fake_host_test
+
+  build:
+    runs-on: windows-latest
+    needs: tests
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get VISE SDK (v0.4.0, ABI 1.1)
+        uses: actions/checkout@v4
+        with:
+          repository: letilav0/VISE
+          ref: v0.4.0
+          persist-credentials: false
+          path: vise-sdk-src
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake -S . -B build -A x64 -DVISE_ROOT="$env:GITHUB_WORKSPACE/vise-sdk-src"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --config Release --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          build/Release/tfp_tests.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tobii-first-person
+          path: build/Release/tobii-first-person.asi
+      - name: Publish release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = (Get-Content VERSION).Trim()
+          gh release delete "v$ver" --yes --cleanup-tag 2>$null
+          gh release create "v$ver" build/Release/tobii-first-person.asi --title "Tobii First Person v$ver" --notes-file RELEASE_NOTES.md

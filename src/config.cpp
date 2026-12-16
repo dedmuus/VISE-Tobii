@@ -1,0 +1,176 @@
+// config.cpp -- see config.hpp.
+#include "config.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <sstream>
+
+namespace tfp {
+
+static std::string trim(std::string s)
+{
+    const auto issp = [](unsigned char c) { return std::isspace(c) != 0; };
+    while (!s.empty() && issp(static_cast<unsigned char>(s.back()))) s.pop_back();
+    size_t i = 0;
+    while (i < s.size() && issp(static_cast<unsigned char>(s[i]))) ++i;
+    return s.substr(i);
+}
+
+static std::string lower(std::string s)
+{
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+static bool to_bool(const std::string& v, bool def)
+{
+    const std::string l = lower(v);
+    if (l == "1" || l == "true" || l == "yes" || l == "on") return true;
+    if (l == "0" || l == "false" || l == "no" || l == "off") return false;
+    return def;
+}
+
+static float to_float(const std::string& v, float def, float lo, float hi)
+{
+    char* end = nullptr;
+    const float f = std::strtof(v.c_str(), &end);
+    if (end == v.c_str() || !std::isfinite(f)) return def;
+    return clampf(f, lo, hi);
+}
+
+int parse_key(const std::string& raw)
+{
+    const std::string n = lower(trim(raw));
+    if (n.empty() || n == "0" || n == "none" || n == "off") return 0;
+    if (n.size() > 2 && n[0] == '0' && n[1] == 'x') return static_cast<int>(std::strtol(n.c_str() + 2, nullptr, 16)) & 0xFF;
+    if (n[0] == 'f' && n.size() <= 3 && std::isdigit(static_cast<unsigned char>(n[1]))) {
+        const int k = std::atoi(n.c_str() + 1);
+        if (k >= 1 && k <= 24) return 0x70 + k - 1;
+    }
+    if (n.rfind("numpad", 0) == 0 && n.size() == 7 && std::isdigit(static_cast<unsigned char>(n[6]))) return 0x60 + (n[6] - '0');
+    if (n.size() == 1 && std::isalnum(static_cast<unsigned char>(n[0]))) return std::toupper(static_cast<unsigned char>(n[0]));
+    struct { const char* name; int vk; } named[] = {
+        {"home", 0x24}, {"end", 0x23}, {"insert", 0x2D}, {"delete", 0x2E}, {"pageup", 0x21},
+        {"pagedown", 0x22}, {"pause", 0x13}, {"scrolllock", 0x91}, {"capslock", 0x14},
+    };
+    for (const auto& k : named) if (n == k.name) return k.vk;
+    return -1;   // unknown
+}
+
+void parse_config(const std::string& text, Config& c)
+{
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        const auto sc = line.find_first_of(";#");
+        if (sc != std::string::npos) line.resize(sc);
+        const auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string k = lower(trim(line.substr(0, eq)));
+        const std::string v = trim(line.substr(eq + 1));
+        auto& L = c.look;
+        if (k == "enabled") c.enabled = to_bool(v, c.enabled);
+        else if (k == "activate") { const auto l = lower(v); if (l == "always" || l == "first_person") c.activate = l; }
+        else if (k == "include_scripted_eye_cam") c.include_script_cam = to_bool(v, c.include_script_cam);
+        else if (k == "in_vehicles") c.in_vehicles = to_bool(v, c.in_vehicles);
+        else if (k == "pause_while_aiming") c.pause_while_aiming = to_bool(v, c.pause_while_aiming);
+        else if (k == "method") { const auto l = lower(v); if (l == "camera" || l == "mouse") c.method = l; }
+        else if (k == "camera_call") { const auto l = lower(v); if (l == "cut" || l == "set") c.camera_call = l; }
+        else if (k == "mouse_counts_per_degree") c.mouse_counts_per_degree = to_float(v, c.mouse_counts_per_degree, 0.1f, 200.0f);
+        else if (k == "only_when_game_focused") c.only_when_focused = to_bool(v, c.only_when_focused);
+        else if (k == "show_hints") c.show_hints = to_bool(v, c.show_hints);
+        else if (k == "toggle_key") { const int vk = parse_key(v); if (vk >= 0) c.toggle_key = vk; }
+        else if (k == "recenter_key") { const int vk = parse_key(v); if (vk >= 0) c.recenter_key = vk; }
+        else if (k == "debug_log_seconds") c.debug_log_seconds = static_cast<int>(to_float(v, 0, 0, 3600));
+        else if (k == "head_tracking") L.head_enabled = to_bool(v, L.head_enabled);
+        else if (k == "head_deadzone") L.head_deadzone_deg = to_float(v, L.head_deadzone_deg, 0, 20);
+        else if (k == "head_range_yaw") L.head_range_yaw = to_float(v, L.head_range_yaw, 2, 90);
+        else if (k == "head_range_pitch") L.head_range_pitch = to_float(v, L.head_range_pitch, 2, 90);
+        else if (k == "max_yaw") L.max_yaw_deg = to_float(v, L.max_yaw_deg, 0, 170);
+        else if (k == "max_pitch") L.max_pitch_deg = to_float(v, L.max_pitch_deg, 0, 80);
+        else if (k == "curve") L.curve = to_float(v, L.curve, 0.2f, 4);
+        else if (k == "invert_yaw") L.invert_yaw = to_bool(v, L.invert_yaw);
+        else if (k == "invert_pitch") L.invert_pitch = to_bool(v, L.invert_pitch);
+        else if (k == "eye_tracking") L.gaze_enabled = to_bool(v, L.gaze_enabled);
+        else if (k == "eye_deadzone") L.gaze_deadzone = to_float(v, L.gaze_deadzone, 0, 0.95f);
+        else if (k == "eye_max_yaw") L.gaze_max_yaw_deg = to_float(v, L.gaze_max_yaw_deg, 0, 90);
+        else if (k == "eye_max_pitch") L.gaze_max_pitch_deg = to_float(v, L.gaze_max_pitch_deg, 0, 60);
+        else if (k == "head_smoothing") L.head_smoothing_s = to_float(v, L.head_smoothing_s, 0, 2);
+        else if (k == "eye_smoothing") L.gaze_smoothing_s = to_float(v, L.gaze_smoothing_s, 0, 3);
+        else if (k == "return_time") L.return_time_s = to_float(v, L.return_time_s, 0, 3);
+        else if (k == "source") { const auto l = lower(v); if (l == "auto" || l == "tobii" || l == "opentrack") c.tracker.source = l; }
+        else if (k == "tobii_dll") c.tracker.tobii_dll = v;
+        else if (k == "opentrack_port") c.tracker.opentrack_port = static_cast<int>(to_float(v, 4242, 1, 65535));
+    }
+}
+
+const char* default_config_text()
+{
+    return R"(; Tobii First Person for VISE -- settings
+; Save this file and restart the game to apply changes.
+
+; ---- On / off ----------------------------------------------------------
+enabled=1
+; first_person = only while VISE first person is on.  always = all the time.
+activate=first_person
+; Also work with VISE's "Scripted Eye Cam" first-person mode.
+include_scripted_eye_cam=1
+in_vehicles=1
+; Ease the view back to centre while you aim, so shots go where the crosshair is.
+pause_while_aiming=1
+only_when_game_focused=1
+show_hints=1
+
+; ---- Keys ----------------------------------------------------------------
+; Turn the mod on/off in game.
+toggle_key=End
+; "Straight ahead is here" -- press while looking at the middle of the screen.
+recenter_key=Home
+
+; ---- Head tracking (turn your head, the camera turns more) ----------------
+head_tracking=1
+; Degrees of head turn that give the full camera turn.
+head_range_yaw=25
+head_range_pitch=15
+; Biggest camera turn (degrees) from head movement.
+max_yaw=90
+max_pitch=35
+head_deadzone=1.5
+; 1 = straight line. Higher = calmer near the middle, faster near the edge.
+curve=1.4
+invert_yaw=0
+invert_pitch=0
+
+; ---- Eye tracking (look at the screen edge, the view drifts that way) -----
+eye_tracking=1
+; Middle part of the screen (0..1) where your eyes do nothing.
+eye_deadzone=0.55
+eye_max_yaw=15
+eye_max_pitch=8
+
+; ---- Smoothing (seconds; higher = smoother, lower = snappier) --------------
+head_smoothing=0.07
+eye_smoothing=0.30
+return_time=0.35
+
+; ---- Tracker ----------------------------------------------------------------
+; auto = Tobii first, opentrack as a backup.  tobii | opentrack
+source=auto
+; Leave empty to search automatically, or give the full path to tobii_stream_engine.dll
+tobii_dll=
+; opentrack "UDP over network" output port (host 127.0.0.1)
+opentrack_port=4242
+
+; ---- Advanced -----------------------------------------------------------------
+; camera = move the game camera directly.  mouse = send small mouse moves instead.
+method=camera
+; cut | set  (two game camera functions; try "set" if the view does not move)
+camera_call=cut
+mouse_counts_per_degree=8
+; Write a status line to the log every N seconds (0 = off). Handy when reporting a problem.
+debug_log_seconds=0
+)";
+}
+
+} // namespace tfp

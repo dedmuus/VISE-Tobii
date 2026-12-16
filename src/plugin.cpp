@@ -1,0 +1,428 @@
+// plugin.cpp -- Tobii First Person for VISE (GTA VI 1.0.2.1, PC runners).
+//
+// When first person is on (VISE menu > First-Person View, native or Scripted
+// Eye Cam), your head pose and eye gaze from a Tobii eye tracker turn the
+// camera a little further -- "extended view" / look-around. Look back at the
+// middle of the screen and the view returns.
+//
+// How the camera is moved: every tick we work out the wanted offset, and apply
+// only the change since last tick on top of the gameplay camera's relative
+// heading/pitch. Your mouse/stick keep working as usual; the offset just rides
+// on top of it. When first person ends, the offset eases back to zero.
+//
+// Files (next to this .asi): tobii-first-person\tobii-first-person.ini / .log
+
+#include <vise.hpp>
+#include <vise_game.hpp>
+
+#include "config.hpp"
+#include "look_math.hpp"
+#include "trackers.hpp"
+
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <sstream>
+#include <string>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace {
+
+constexpr const char* kName = "tobii-first-person";
+constexpr const char* kVersion = "0.1.0";
+constexpr float kPi = 3.14159265358979f;
+constexpr float kDegToRad = kPi / 180.0f;
+
+namespace N = vise::natives;
+constexpr uint64_t kShowHint = 0x56495345484E5431ULL;   // VISE::_SHOW_HINT (synthetic, VISE >= 0.3.1)
+
+struct State {
+    vise::Host host{nullptr};
+    vise_handle_t tick{};
+    tfp::Config cfg{};
+    tfp::TrackerHub trackers;
+    std::string dir;                    // <plugins>\tobii-first-person
+
+    // logging
+    std::mutex log_mu;
+    std::deque<std::string> pending;    // lines from worker threads, forwarded to vise.log on tick
+    std::ofstream log_file;
+
+    // runtime
+    bool on = true;
+    bool toggle_down = false, recenter_down = false;
+    tfp::HeadPose centre{};
+    tfp::CentreCalibrator calib{};
+    bool calibrating = true;
+    tfp::Offset head_s{}, gaze_s{};     // smoothed parts
+    tfp::Offset applied{};              // degrees currently added to the camera
+    bool active = false;
+    bool units_degrees = false;         // auto-detected if the game reports degrees
+    int32_t last_timer = 0;
+    double timer_still = 0.0;
+    double status_clock = 0.0;
+    float mouse_acc_x = 0.0f, mouse_acc_y = 0.0f;
+    std::string last_reason = "starting";
+};
+
+State* g = nullptr;
+
+void log_line(const std::string& s, bool from_tick)
+{
+    if (!g) return;
+    std::lock_guard<std::mutex> lk(g->log_mu);
+    if (g->log_file.is_open()) {
+        g->log_file << s << '\n';
+        g->log_file.flush();
+    }
+    if (from_tick) g->host.log(VISE_LOG_INFO, std::string(kName) + ": " + s);
+    else g->pending.push_back(s);
+}
+
+void logf(const char* fmt, ...)
+{
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    log_line(buf, true);
+}
+
+void flush_pending()
+{
+    std::deque<std::string> q;
+    {
+        std::lock_guard<std::mutex> lk(g->log_mu);
+        q.swap(g->pending);
+    }
+    for (auto& s : q) g->host.log(VISE_LOG_INFO, std::string(kName) + ": " + s);
+}
+
+#ifdef _WIN32
+std::string module_dir()
+{
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&module_dir), &self);
+    wchar_t buf[MAX_PATH]{};
+    GetModuleFileNameW(self, buf, MAX_PATH);
+    std::wstring w(buf);
+    const auto slash = w.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) w.resize(slash);
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::string s(static_cast<size_t>(n > 0 ? n - 1 : 0), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+std::wstring wpath(const std::string& s)
+{
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+    std::wstring w(static_cast<size_t>(n > 0 ? n - 1 : 0), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), n);
+    return w;
+}
+
+bool key_down(int vk) { return vk > 0 && (GetAsyncKeyState(vk) & 0x8000) != 0; }
+
+bool game_focused()
+{
+    const HWND fg = GetForegroundWindow();
+    DWORD pid = 0;
+    if (fg) GetWindowThreadProcessId(fg, &pid);
+    return pid == GetCurrentProcessId();
+}
+
+void send_mouse(float dx_deg, float dy_deg)
+{
+    // Positive yaw = left, so turning right means moving the mouse right (+x).
+    g->mouse_acc_x += -dx_deg * g->cfg.mouse_counts_per_degree;
+    g->mouse_acc_y += -dy_deg * g->cfg.mouse_counts_per_degree;
+    const long mx = static_cast<long>(g->mouse_acc_x);
+    const long my = static_cast<long>(g->mouse_acc_y);
+    if (mx == 0 && my == 0) return;
+    g->mouse_acc_x -= static_cast<float>(mx);
+    g->mouse_acc_y -= static_cast<float>(my);
+    INPUT in{};
+    in.type = INPUT_MOUSE;
+    in.mi.dx = mx;
+    in.mi.dy = my;
+    in.mi.dwFlags = MOUSEEVENTF_MOVE;
+    SendInput(1, &in, sizeof in);
+}
+#else
+std::string module_dir() { return "."; }
+bool key_down(int) { return false; }
+bool game_focused() { return true; }
+void send_mouse(float, float) {}
+#endif
+
+std::string read_or_create_config(const std::string& dir)
+{
+#ifdef _WIN32
+    CreateDirectoryW(wpath(dir).c_str(), nullptr);
+    const std::filesystem::path p(wpath(dir + "\\tobii-first-person.ini"));
+    std::ifstream in(p, std::ios::binary);
+#else
+    const std::string p = dir + "/tobii-first-person.ini";
+    std::ifstream in(p, std::ios::binary);
+#endif
+    if (in) {
+        std::stringstream ss;
+        ss << in.rdbuf();
+        return ss.str();
+    }
+    std::ofstream out(p, std::ios::binary);
+    out << tfp::default_config_text();
+    return tfp::default_config_text();
+}
+
+void show_hint(const char* body)
+{
+    if (!g->cfg.show_hints) return;
+    static char title[] = "Tobii look-around";
+    static char text[128];
+    std::snprintf(text, sizeof text, "%s", body);
+    vise::NativeCall c{};
+    (void)c.push_u64(static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(title)));
+    (void)c.push_u64(static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(text)));
+    (void)c.push_f32(2.5f);
+    (void)c.push_u32(0u);
+    (void)g->host.invoke_native(kShowHint, c);
+}
+
+void start_recenter()
+{
+    g->calib.reset();
+    g->calibrating = true;
+}
+
+// Moves the camera by (dyaw, dpitch) degrees.
+void nudge_camera(const vise::game::NativeInvoker& inv, float dyaw, float dpitch)
+{
+    if (std::fabs(dyaw) < 0.01f && std::fabs(dpitch) < 0.01f) return;
+    if (g->cfg.method == "mouse") {
+        send_mouse(dyaw, dpitch);
+        return;
+    }
+    const float h = inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_HEADING);
+    const float p = inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_PITCH);
+    if (!std::isfinite(h) || !std::isfinite(p)) return;
+    if (!g->units_degrees && (std::fabs(h) > 3.3f || std::fabs(p) > 1.7f)) {
+        g->units_degrees = true;
+        logf("camera angles look like degrees (heading %.2f, pitch %.2f); switching units", h, p);
+    }
+    const float scale = g->units_degrees ? 1.0f : kDegToRad;
+    const float nh = h + dyaw * scale;
+    const float np = p + dpitch * scale;
+    if (g->cfg.camera_call == "set")
+        inv.call<void>(N::CAMERA::_CAM_SET_GAMEPLAY_RELATIVE_HEADING_AND_PITCH, nh, np, 1.0f);
+    else
+        inv.call<void>(N::CAMERA::_CUT_GAMEPLAY_CAM_TO_RELATIVE_HEADING_AND_PITCH, nh, np);
+}
+
+// Why the look-around is off right now (empty = it should be on).
+std::string inactive_reason(const vise::game::NativeInvoker& inv, bool paused)
+{
+    if (!g->cfg.enabled || !g->on) return "turned off";
+    if (paused) return "game paused";
+    if (g->cfg.only_when_focused && !game_focused()) return "game not focused";
+    const auto ped = inv.call<vise::NativeHandle>(N::PLAYER::PLAYER_PED_ID);
+    if (!ped.valid()) return "no player";
+    if (!g->cfg.in_vehicles && inv.call<bool>(N::PED::IS_PED_IN_ANY_VEHICLE, ped, false)) return "in a vehicle";
+    if (g->cfg.pause_while_aiming && inv.call<bool>(N::CAMERA::IS_FIRST_PERSON_AIM_CAM_ACTIVE)) return "aiming";
+    if (g->cfg.activate == "always") return {};
+    const bool fp_native = inv.call<bool>(N::CAMERA::_IS_IN_FULL_FIRST_PERSON_MODE) ||
+                           inv.call<bool>(N::CAMERA::IS_FIRST_PERSON_CAMERA_ACTIVE, false, false, false);
+    const bool fp_script = g->cfg.include_script_cam && !inv.call<bool>(N::CAMERA::IS_GAMEPLAY_CAM_RENDERING);
+    if (fp_native || fp_script) return {};
+    return "not in first person";
+}
+
+void VISE_CALL on_tick(void*, double dt_d)
+{
+    try {
+        if (!g || !g->host) return;
+        flush_pending();
+        const vise::game::NativeInvoker inv(g->host);
+        if (!inv.ready()) return;
+        const float dt = (std::isfinite(dt_d) && dt_d > 0.0 && dt_d < 1.0) ? static_cast<float>(dt_d) : 0.016f;
+
+        // Hotkeys
+        const bool focused = game_focused();
+        const bool td = focused && key_down(g->cfg.toggle_key);
+        if (td && !g->toggle_down) {
+            g->on = !g->on;
+            logf("look-around %s", g->on ? "ON" : "OFF");
+            show_hint(g->on ? "On" : "Off");
+        }
+        g->toggle_down = td;
+        const bool rd = focused && key_down(g->cfg.recenter_key);
+        if (rd && !g->recenter_down) {
+            start_recenter();
+            logf("recentring (keep looking at the middle of the screen)");
+            show_hint("Recentred -- look at the middle of the screen");
+        }
+        g->recenter_down = rd;
+
+        // Paused? (game timer stops while the pause menu is open)
+        const int32_t gt = inv.call<int32_t>(N::MISC::GET_GAME_TIMER);
+        g->timer_still = (gt == g->last_timer) ? g->timer_still + dt : 0.0;
+        g->last_timer = gt;
+        const float ft = inv.call<float>(N::MISC::GET_FRAME_TIME);
+        const bool paused = ft <= 0.0f || g->timer_still > 0.15;
+        if (paused) return;   // never touch the camera while paused
+
+        const tfp::TrackerSample s = g->trackers.latest();
+        tfp::HeadPose head = s.head;
+        head.valid = head.valid && s.head_age_s < 0.5;
+        tfp::Gaze gaze = s.gaze;
+        gaze.valid = gaze.valid && s.gaze_age_s < 0.3;
+
+        if (g->calibrating && head.valid) {
+            g->calib.add(head);
+            if (g->calib.ready(30)) {
+                g->centre = g->calib.centre();
+                g->calibrating = false;
+                logf("centre set: head yaw %.1f, pitch %.1f (source %s)", g->centre.yaw, g->centre.pitch, s.source.c_str());
+            }
+        }
+
+        const std::string why = inactive_reason(inv, paused);
+        if (why != g->last_reason) {
+            logf("%s", why.empty() ? "active" : ("idle: " + why).c_str());
+            g->last_reason = why;
+        }
+        g->active = why.empty();
+
+        const auto& L = g->cfg.look;
+        tfp::Offset head_t{}, gaze_t{};
+        if (g->active && !g->calibrating) {
+            head_t = tfp::head_offset(head, g->centre, L);
+            gaze_t = tfp::gaze_offset(gaze, L);
+        }
+        const float head_tc = (g->active && head.valid) ? L.head_smoothing_s : L.return_time_s;
+        const float gaze_tc = (g->active && gaze.valid) ? L.gaze_smoothing_s : L.return_time_s;
+        g->head_s.yaw = tfp::approach(g->head_s.yaw, head_t.yaw, dt, head_tc);
+        g->head_s.pitch = tfp::approach(g->head_s.pitch, head_t.pitch, dt, head_tc);
+        g->gaze_s.yaw = tfp::approach(g->gaze_s.yaw, gaze_t.yaw, dt, gaze_tc);
+        g->gaze_s.pitch = tfp::approach(g->gaze_s.pitch, gaze_t.pitch, dt, gaze_tc);
+
+        tfp::Offset want{g->head_s.yaw + g->gaze_s.yaw, g->head_s.pitch + g->gaze_s.pitch};
+        want.yaw = tfp::clampf(want.yaw, -170.0f, 170.0f);
+        want.pitch = tfp::clampf(want.pitch, -80.0f, 80.0f);
+        if (!g->active && std::fabs(want.yaw) < 0.5f && std::fabs(want.pitch) < 0.5f) { want = {}; g->head_s = {}; g->gaze_s = {}; }
+
+        const float dyaw = want.yaw - g->applied.yaw;
+        const float dpitch = want.pitch - g->applied.pitch;
+        if (std::fabs(dyaw) >= 0.01f || std::fabs(dpitch) >= 0.01f) {
+            nudge_camera(inv, dyaw, dpitch);
+            g->applied = want;
+        }
+
+        if (g->cfg.debug_log_seconds > 0) {
+            g->status_clock += dt;
+            if (g->status_clock >= g->cfg.debug_log_seconds) {
+                g->status_clock = 0.0;
+                logf("status: %s | src=%s head(%s %.1f/%.1f age %.2fs) gaze(%s %.2f/%.2f) offset %.1f/%.1f | cam rel %.3f/%.3f | fp=%d/%d gameplay_cam=%d aim=%d | %s",
+                     g->active ? "active" : g->last_reason.c_str(), s.source.c_str(),
+                     head.valid ? "ok" : "--", head.yaw, head.pitch, s.head_age_s < 1e8 ? s.head_age_s : -1.0,
+                     gaze.valid ? "ok" : "--", gaze.x, gaze.y, g->applied.yaw, g->applied.pitch,
+                     inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_HEADING),
+                     inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_PITCH),
+                     inv.call<bool>(N::CAMERA::_IS_IN_FULL_FIRST_PERSON_MODE) ? 1 : 0,
+                     inv.call<bool>(N::CAMERA::IS_FIRST_PERSON_CAMERA_ACTIVE, false, false, false) ? 1 : 0,
+                     inv.call<bool>(N::CAMERA::IS_GAMEPLAY_CAM_RENDERING) ? 1 : 0,
+                     inv.call<bool>(N::CAMERA::IS_FIRST_PERSON_AIM_CAM_ACTIVE) ? 1 : 0,
+                     g->trackers.status().c_str());
+            }
+        }
+    } catch (...) {
+        // Never let exceptions cross the VISE ABI.
+    }
+}
+
+} // namespace
+
+VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
+{
+    try {
+        const vise::Host api(host);
+        if (const auto st = api.check(); st != VISE_OK) return st;
+        if (g) return VISE_ERR_ALREADY_REGISTERED;
+        if (!api.has_capability("script_tick")) return VISE_ERR_NOT_SUPPORTED;
+        if (const auto st = vise::fill_info(info, kName, kVersion, "dedmuus"); st != VISE_OK) return st;
+
+        g = new State();
+        g->host = api;
+#ifdef _WIN32
+        g->dir = module_dir() + "\\tobii-first-person";
+#else
+        g->dir = module_dir();
+#endif
+        tfp::parse_config(read_or_create_config(g->dir), g->cfg);
+        g->on = g->cfg.enabled;
+#ifdef _WIN32
+        g->log_file.open(std::filesystem::path(wpath(g->dir + "\\tobii-first-person.log")), std::ios::trunc);
+#endif
+        logf("Tobii First Person %s starting (activate=%s, method=%s/%s, source=%s)", kVersion,
+             g->cfg.activate.c_str(), g->cfg.method.c_str(), g->cfg.camera_call.c_str(), g->cfg.tracker.source.c_str());
+
+        g->cfg.tracker.plugin_dir = module_dir();
+        g->trackers.start(g->cfg.tracker, [](const std::string& s) { log_line(s, false); });
+
+        vise_handle_t h{};
+        if (const auto st = api.register_tick(&on_tick, nullptr, &h); st != VISE_OK) {
+            g->trackers.stop();
+            delete g;
+            g = nullptr;
+            return st;
+        }
+        g->tick = h;
+        return VISE_OK;
+    } catch (...) {
+        return VISE_ERR_INTERNAL;
+    }
+}
+
+VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
+{
+    try {
+        if (!g || g->host.get() != host) return;
+        if (vise_handle_valid(g->tick)) g->host.unregister_tick(g->tick);
+        g->trackers.stop();
+        // Give back any offset still on the camera.
+        const vise::game::NativeInvoker inv(g->host);
+        if (inv.ready() && (std::fabs(g->applied.yaw) > 0.01f || std::fabs(g->applied.pitch) > 0.01f))
+            nudge_camera(inv, -g->applied.yaw, -g->applied.pitch);
+        logf("shut down");
+        delete g;
+        g = nullptr;
+    } catch (...) {
+    }
+}
+
+#ifdef TFP_TEST_HOOKS
+// Test-only entry points (offline fake-host test; never built into the .asi).
+extern "C" void tfp_test_push(float yaw, float pitch, bool gaze, float gx, float gy)
+{
+    if (!g) return;
+    g->trackers.push_head(tfp::HeadPose{true, yaw, pitch}, "tobii");
+    if (gaze) g->trackers.push_gaze(tfp::Gaze{true, gx, gy}, "tobii");
+}
+extern "C" float tfp_test_applied_yaw() { return g ? g->applied.yaw : 0.0f; }
+#endif
