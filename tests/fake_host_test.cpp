@@ -20,6 +20,7 @@ struct Game {
     float rel_h = 0.0f, rel_p = 0.0f;     // radians
     int32_t timer = 1000;
     bool first_person = true, aiming = false, paused = false;
+    float look_input = 0.0f;   // right stick / mouse look
     int cuts = 0;
 } game;
 vise_tick_fn tick_fn = nullptr;
@@ -44,6 +45,7 @@ vise_status_t VISE_CALL h_native(void*, uint64_t h, vise_native_ctx_v1* c)
     c->return_count = 1;
     c->returns[0] = 0;
     if (h == vise::natives::MISC::GET_GAME_TIMER) { if (!game.paused) game.timer += 16; c->returns[0] = static_cast<uint64_t>(game.timer); }
+    else if (h == vise::natives::PAD::GET_CONTROL_NORMAL || h == vise::natives::PAD::GET_CONTROL_UNBOUND_NORMAL) c->returns[0] = from_f32(game.look_input);
     else if (h == vise::natives::MISC::GET_FRAME_TIME) c->returns[0] = from_f32(game.paused ? 0.0f : 0.016f);
     else if (h == vise::natives::PLAYER::PLAYER_PED_ID) { c->return_count = 2; c->returns[0] = 42; c->returns[1] = 0; }
     else if (h == C::_IS_IN_FULL_FIRST_PERSON_MODE) c->returns[0] = game.first_person;
@@ -133,6 +135,23 @@ int main()
     game.aiming = true;
     for (int i = 0; i < 120; ++i) { tfp_test_push(28.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
     CHECK(std::fabs(tfp_test_applied_yaw()) < 0.01f);
+
+    // Player turning with the stick: the mod must keep off the camera completely.
+    game.aiming = false;
+    game.look_input = 0.6f;
+    const int cuts2 = game.cuts;
+    for (int i = 0; i < 60; ++i) { tfp_test_push(28.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
+    std::printf("turning with stick: %d camera moves\n", game.cuts - cuts2);
+    CHECK(game.cuts == cuts2);
+    // Stick released: catches up smoothly afterwards.
+    game.look_input = 0.0f;
+    for (int i = 0; i < 120; ++i) { tfp_test_push(28.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
+    CHECK(tfp_test_applied_yaw() > 55.0f);
+    // Holding the head still: no camera moves at all (no per-frame fighting).
+    const int cuts3 = game.cuts;
+    for (int i = 0; i < 60; ++i) { tfp_test_push(28.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
+    std::printf("head still: %d camera moves\n", game.cuts - cuts3);
+    CHECK(game.cuts - cuts3 <= 1);
 
     vise_plugin_shutdown(&api);
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }

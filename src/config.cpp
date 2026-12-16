@@ -82,6 +82,10 @@ void parse_config(const std::string& text, Config& c)
         else if (k == "show_hints") c.show_hints = to_bool(v, c.show_hints);
         else if (k == "toggle_key") { const int vk = parse_key(v); if (vk >= 0) c.toggle_key = vk; }
         else if (k == "recenter_key") { const int vk = parse_key(v); if (vk >= 0) c.recenter_key = vk; }
+        else if (k == "turn_input_threshold") c.look_input_threshold = to_float(v, c.look_input_threshold, 0.001f, 0.9f);
+        else if (k == "turn_hold_time") c.look_hold_s = to_float(v, c.look_hold_s, 0, 3);
+        else if (k == "min_step") c.min_step_deg = to_float(v, c.min_step_deg, 0, 5);
+        else if (k == "max_speed") c.max_speed_deg_s = to_float(v, c.max_speed_deg_s, 10, 2000);
         else if (k == "debug_log_seconds") c.debug_log_seconds = static_cast<int>(to_float(v, 0, 0, 3600));
         else if (k == "look_style") { const auto l = lower(v); if (l == "starcitizen" || l == "classic") L.sc_style = l == "starcitizen"; }
         else if (k == "input_mix") L.input_mix = to_float(v, L.input_mix, 0, 1);
@@ -193,6 +197,14 @@ method=camera
 ; cut | set  (two game camera functions; try "set" if the view does not move)
 camera_call=cut
 mouse_counts_per_degree=8
+; While you turn with the stick or mouse, the mod pauses so your turn always works.
+; It waits this many seconds after you stop turning.
+turn_hold_time=0.25
+turn_input_threshold=0.02
+; Ignore camera changes smaller than this (degrees). Stops tiny eye jitter.
+min_step=0.25
+; Fastest the mod turns the camera (degrees per second).
+max_speed=360
 ; Write a status line to the log every N seconds (0 = off). Handy when reporting a problem.
 debug_log_seconds=0
 )";

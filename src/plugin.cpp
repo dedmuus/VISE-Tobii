@@ -42,7 +42,7 @@
 namespace {
 
 constexpr const char* kName = "tobii-first-person";
-constexpr const char* kVersion = "0.2.0";
+constexpr const char* kVersion = "0.2.1";
 constexpr float kPi = 3.14159265358979f;
 constexpr float kDegToRad = kPi / 180.0f;
 
@@ -76,6 +76,7 @@ struct State {
     double status_clock = 0.0;
     float mouse_acc_x = 0.0f, mouse_acc_y = 0.0f;
     std::string last_reason = "starting";
+    float look_hold = 0.0f;             // seconds left of "player is turning, keep off the camera"
 };
 
 State* g = nullptr;
@@ -235,6 +236,35 @@ void nudge_camera(const vise::game::NativeInvoker& inv, float dyaw, float dpitch
         inv.call<void>(N::CAMERA::_CUT_GAMEPLAY_CAM_TO_RELATIVE_HEADING_AND_PITCH, nh, np);
 }
 
+uint32_t joaat(const char* s)
+{
+    uint32_t h = 0;
+    for (; *s; ++s) {
+        h += static_cast<uint8_t>(*s >= 'A' && *s <= 'Z' ? *s + 32 : *s);
+        h += h << 10;
+        h ^= h >> 6;
+    }
+    h += h << 3;
+    h ^= h >> 11;
+    h += h << 15;
+    return h;
+}
+
+// How hard the player is turning the camera right now (0..1), stick or mouse.
+float player_look_input(const vise::game::NativeInvoker& inv)
+{
+    static const uint32_t kLookLr = joaat("INPUT_LOOK_LR");
+    static const uint32_t kLookUd = joaat("INPUT_LOOK_UD");
+    float best = 0.0f;
+    for (const uint32_t c : {kLookLr, kLookUd}) {
+        for (const uint64_t fn : {N::PAD::GET_CONTROL_UNBOUND_NORMAL, N::PAD::GET_CONTROL_NORMAL}) {
+            const float v = inv.call<float>(fn, static_cast<int32_t>(0), c);
+            if (std::isfinite(v)) best = std::max(best, std::fabs(v));
+        }
+    }
+    return best;
+}
+
 // Why the look-around is off right now (empty = it should be on).
 std::string inactive_reason(const vise::game::NativeInvoker& inv, bool paused)
 {
@@ -340,11 +370,27 @@ void VISE_CALL on_tick(void*, double dt_d)
         want.pitch = tfp::clampf(want.pitch, -80.0f, 80.0f);
         if (!g->active && std::fabs(want.yaw) < 0.5f && std::fabs(want.pitch) < 0.5f) { want = {}; g->head_s = {}; g->gaze_s = {}; }
 
-        const float dyaw = want.yaw - g->applied.yaw;
-        const float dpitch = want.pitch - g->applied.pitch;
-        if (std::fabs(dyaw) >= 0.01f || std::fabs(dpitch) >= 0.01f) {
+        // Never fight the player's own turning: while the stick / mouse is turning the
+        // camera (and a moment after), leave the camera alone. Moving it in the same
+        // frame as the game reads look input throws that input away.
+        const float look = player_look_input(inv);
+        g->look_hold = look > g->cfg.look_input_threshold ? g->cfg.look_hold_s : std::max(0.0f, g->look_hold - dt);
+        const bool hold = g->cfg.method == "camera" && g->look_hold > 0.0f;
+
+        float dyaw = want.yaw - g->applied.yaw;
+        float dpitch = want.pitch - g->applied.pitch;
+        // Only touch the camera for changes big enough to see, so tiny eye jitter does
+        // not move it every single frame.
+        const bool returning = !g->active && (std::fabs(dyaw) > 0.0f || std::fabs(dpitch) > 0.0f);
+        const float step = returning ? 0.0f : g->cfg.min_step_deg;
+        if (!hold && (std::fabs(dyaw) >= std::max(step, 0.01f) || std::fabs(dpitch) >= std::max(step, 0.01f))) {
+            // Limit the speed so a catch-up after holding is not a jump.
+            const float max_move = g->cfg.max_speed_deg_s * dt;
+            dyaw = tfp::clampf(dyaw, -max_move, max_move);
+            dpitch = tfp::clampf(dpitch, -max_move, max_move);
             nudge_camera(inv, dyaw, dpitch);
-            g->applied = want;
+            g->applied.yaw += dyaw;
+            g->applied.pitch += dpitch;
         }
 
         if (g->cfg.debug_log_seconds > 0) {

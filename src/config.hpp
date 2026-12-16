@@ -21,7 +21,11 @@ struct Config {
     bool show_hints = true;
     int toggle_key = 0x23;               // End
     int recenter_key = 0x24;             // Home
-    int debug_log_seconds = 0;           // >0 = write a status line to the log every N seconds
+    int debug_log_seconds = 0;
+    float look_input_threshold = 0.02f;  // stick / mouse look above this = player is turning
+    float look_hold_s = 0.25f;           // keep off the camera this long after the player turns
+    float min_step_deg = 0.25f;          // ignore camera changes smaller than this
+    float max_speed_deg_s = 360.0f;      // fastest the mod will turn the camera           // >0 = write a status line to the log every N seconds
     LookSettings look{};
     TrackerConfig tracker{};
 };
