@@ -22,7 +22,8 @@ struct Game {
     bool first_person = true, aiming = false, paused = false;
     float look_input = 0.0f;   // right stick / mouse look
     bool in_vehicle = false;
-    bool additive_vehicle = false;   // a vehicle camera that adds what we write (runaway model)
+    bool additive_vehicle = false;
+    bool backseat_vehicle = false;   // any write sends the camera to the back seat   // a vehicle camera that adds what we write (runaway model)
     int cuts = 0;
 } game;
 vise_tick_fn tick_fn = nullptr;
@@ -59,8 +60,14 @@ vise_status_t VISE_CALL h_native(void*, uint64_t h, vise_native_ctx_v1* c)
     else if (h == C::_CUT_GAMEPLAY_CAM_TO_RELATIVE_HEADING_AND_PITCH) {
         CHECK(c->arg_count == 2);
         float h2 = f32(c->args[0]);
-        if (game.in_vehicle && game.additive_vehicle) { h2 += game.rel_h; if (h2 > 3.14159265f) h2 -= 6.2831853f; if (h2 < -3.14159265f) h2 += 6.2831853f; }
-        game.rel_h = h2; game.rel_p = f32(c->args[1]); ++game.cuts; c->return_count = 0;
+        float p2 = f32(c->args[1]);
+        if (game.in_vehicle && game.additive_vehicle) {
+            // like the real car camera seems to: adds what we write, stops at about 172 deg
+            h2 += game.rel_h; p2 += game.rel_p;
+            h2 = std::max(-3.0f, std::min(3.0f, h2));
+        }
+        if (game.in_vehicle && game.backseat_vehicle) h2 = -3.0f;   // any write -> back seat
+        game.rel_h = h2; game.rel_p = p2; ++game.cuts; c->return_count = 0;
     }
     return VISE_OK;
 }
@@ -178,6 +185,7 @@ int main()
     for (int i = 0; i < 120; ++i) { tfp_test_push(3.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
     game.in_vehicle = true;
     game.rel_h = 0.0f;
+    for (int i = 0; i < 180; ++i) { tfp_test_push(3.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
     int behind = 0;
     float worst = 0.0f, prev = game.rel_h;
     for (int i = 0; i < 600; ++i) {
@@ -208,26 +216,54 @@ int main()
     }
     std::printf("car after letting go: biggest per-frame move %.2f deg, final %.1f deg\n", jump, deg(game.rel_h));
     CHECK(jump < 2.5f);
-    CHECK(std::fabs(deg(game.rel_h)) < 3.0f);
 
-    // A vehicle camera that behaves differently (adds what we write): the mod must
-    // notice quickly and stop steering, never spin to the back seat.
-    game.in_vehicle = false;
-    run(1.0 / 60.0);
-    game.in_vehicle = true;
-    game.additive_vehicle = true;
-    game.rel_h = 0.0f;
-    float worst_h = 0.0f;
-    for (int i = 0; i < 240; ++i) {
-        tfp_test_push(18.0f, 0.0f, true, 0.5f, 0.5f);
+    // The real car camera (from the in-game logs): it ADDS what we write. The mod
+    // must find that out, then steer with changes only: look right, never back seat.
+    for (int round = 0; round < 2; ++round) {
+        game.in_vehicle = false;
         run(1.0 / 60.0);
-        worst_h = std::max(worst_h, std::fabs(deg(game.rel_h)));
+        game.in_vehicle = true;
+        game.additive_vehicle = round == 0;
+        game.backseat_vehicle = round == 1;
+        game.rel_h = -0.58f;     // entering: camera turned like in the log (-33 deg)
+        game.rel_p = 0.07f;
+        float worst_h = 0.0f, big = 0.0f, prev2 = game.rel_h;
+        for (int i = 0; i < 30; ++i) { game.rel_h *= 0.85f; tfp_test_push(0.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }  // sits down
+        prev2 = game.rel_h;
+        for (int i = 0; i < 600; ++i) {
+            const float t = static_cast<float>(i) / 60.0f;
+            tfp_test_push(t > 3.0f ? 30.0f * std::sin((t - 3.0f) * 0.8f) : 0.0f, 0.0f, true, 0.5f, 0.5f);
+            run(1.0 / 60.0);
+            worst_h = std::max(worst_h, std::fabs(deg(game.rel_h)));
+            big = std::max(big, std::fabs(deg(game.rel_h - prev2)));
+            prev2 = game.rel_h;
+        }
+        if (round == 0) {
+            std::printf("adding car camera: worst heading %.1f deg, biggest move %.2f deg/frame\n", worst_h, big);
+            CHECK(worst_h < 112.0f);      // head look up to 30 deg (+ boost), never the back seat
+            CHECK(worst_h > 10.0f);       // and it does look around
+            CHECK(big < 2.5f);
+            // stick in this car, then let go: no snap, look keeps working
+            game.look_input = 0.7f;
+            for (int i = 0; i < 30; ++i) { game.rel_h += 0.02f; tfp_test_push(10.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
+            game.look_input = 0.0f;
+            big = 0.0f; prev2 = game.rel_h;
+            for (int i = 0; i < 180; ++i) { tfp_test_push(10.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); big = std::max(big, std::fabs(deg(game.rel_h - prev2))); prev2 = game.rel_h; }
+            const float before = game.rel_h;
+            for (int i = 0; i < 60; ++i) { tfp_test_push(25.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
+            std::printf("adding car after stick: biggest move %.2f deg/frame, head look moves camera %.1f deg\n", big, deg(game.rel_h - before));
+            CHECK(big < 2.5f);
+            CHECK(deg(game.rel_h - before) > 5.0f);   // the mod took control again
+        } else {
+            // A camera nothing makes sense with: one test write, then hands off.
+            const int cuts0 = game.cuts;
+            for (int i = 0; i < 120; ++i) { tfp_test_push(20.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
+            std::printf("strange car camera: %d writes after giving up\n", game.cuts - cuts0);
+            CHECK(game.cuts - cuts0 == 0);
+        }
     }
-    const float settled = deg(game.rel_h);
-    for (int i = 0; i < 120; ++i) { tfp_test_push(18.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
-    std::printf("additive car camera: worst %.1f deg, then stays at %.1f (was %.1f)\n", worst_h, deg(game.rel_h), settled);
-    CHECK(std::fabs(deg(game.rel_h) - settled) < 0.01f);   // paused: no more writes
     game.additive_vehicle = false;
+    game.backseat_vehicle = false;
     game.in_vehicle = false;
 
     vise_plugin_shutdown(&api);

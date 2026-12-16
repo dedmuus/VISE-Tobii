@@ -42,7 +42,7 @@
 namespace {
 
 constexpr const char* kName = "tobii-first-person";
-constexpr const char* kVersion = "0.4.0-test";
+constexpr const char* kVersion = "0.4.1-test";
 constexpr float kPi = 3.14159265358979f;
 constexpr float kDegToRad = kPi / 180.0f;
 
@@ -286,85 +286,177 @@ float player_look_input(const vise::game::NativeInvoker& inv)
 }
 
 // ---- Vehicles ------------------------------------------------------------
-// In vehicles the game's "relative heading" setter does not take the same
-// reference as the getter (reading, adding and writing back makes the camera
-// run away to the back seat). So in a vehicle we never read-modify-write:
-// the look is a smoothed offset around the car's forward direction, written
-// as-is. The stick still works: while you use it we keep off, and when you let
-// go we glide from where you left the camera back to forward + your head look.
+// In-car logs showed the camera setter does not behave like on foot: writing
+// (about) the current heading every frame ran the camera to the back seat. The
+// likeliest reading is that in a vehicle the setter ADDS to the camera. We do not
+// guess any more: after you sit down and the camera settles, one tiny test write
+// tells us how this car's camera reacts, and we steer only in that way:
+//   add      -> write only the change in your head look (stacks with the stick)
+//   absolute -> read the camera, add the change, write it back (like on foot)
+//   unknown  -> leave this car's camera alone (until you get in again)
+// The stick always works; after using it the look fades back in. If the camera
+// ever ends up far from where we expect, we stop for a moment and test again,
+// never for good.
+enum class VehMode { Settle, Probe, Add, Absolute, Unknown, Cooldown };
 struct VehicleCam {
-    bool blending = false;
-    float from_h = 0.0f, from_p = 0.0f;   // degrees, where the blend starts
-    float t = 1.0f;                       // 0..1 blend progress
-    bool was_hold = false;
-    bool wrote = false;
-    float last_h = 0.0f, last_p = 0.0f;   // degrees we last wrote
-    float runaway = 0.0f;                 // seconds the camera has disagreed with us
-    bool paused = false;
-    bool idle_done = false;               // offset is back at zero and handed to the game
+    VehMode mode = VehMode::Settle;
+    double since = 0.0;                   // seconds in this stage
+    float last_h = 0.0f;                  // degrees, settle tracking / probe start
+    float probe_p = 0.0f, probe_p1 = 0.0f;
+    int probe_frames = 0;
+    bool pitch_add = false;               // pitch reacts by adding (can differ from heading)
+    float applied_yaw = 0.0f, applied_pitch = 0.0f;   // what we have added to the camera
+    float resume = 1.0f;
+    bool check = false;                   // a write last frame we should check
+    float expect_h = 0.0f;                // degrees we expect to read this frame
+    float off = 0.0f;                     // seconds the camera has disagreed
+    int problems = 0;
 };
 VehicleCam g_vc;
+constexpr float kProbeDeg = 2.0f;
 
-void vehicle_reset(const vise::game::NativeInvoker& inv)
+const char* veh_mode_name(VehMode m)
+{
+    switch (m) {
+    case VehMode::Settle: return "settling";
+    case VehMode::Probe: return "testing";
+    case VehMode::Add: return "add";
+    case VehMode::Absolute: return "absolute";
+    case VehMode::Unknown: return "hands off";
+    case VehMode::Cooldown: return "cooldown";
+    }
+    return "?";
+}
+
+void vehicle_reset(const vise::game::NativeInvoker&)
 {
     g_vc = VehicleCam{};
-    // Start by gliding from wherever the camera is now.
-    const float h = inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_HEADING);
-    const float p = inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_PITCH);
-    g_vc.blending = true;
-    g_vc.t = 0.0f;
-    g_vc.from_h = std::isfinite(h) ? h / kDegToRad : 0.0f;
-    g_vc.from_p = std::isfinite(p) ? p / kDegToRad : 0.0f;
+}
+
+float cam_h_deg(const vise::game::NativeInvoker& inv) { return inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_HEADING) / kDegToRad; }
+float cam_p_deg(const vise::game::NativeInvoker& inv) { return inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_PITCH) / kDegToRad; }
+
+void vehicle_stage(VehMode m)
+{
+    g_vc.mode = m;
+    g_vc.since = 0.0;
 }
 
 void drive_vehicle_camera(const vise::game::NativeInvoker& inv, const tfp::Offset& want, bool hold, float dt)
 {
-    if (g_vc.paused) return;
-    // Safety: if the camera keeps ending up far from what we wrote, stop steering here.
-    if (g_vc.wrote && !hold) {
-        const float h = inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_HEADING) / kDegToRad;
-        const float err = std::fabs(tfp::wrap180(h - g_vc.last_h));
-        g_vc.runaway = err > 35.0f ? g_vc.runaway + dt : std::max(0.0f, g_vc.runaway - dt * 0.5f);
-        if (g_vc.runaway > 0.15f) {
-            g_vc.paused = true;
-            logf("vehicle: camera does not follow (asked %.1f, got %.1f); look-around paused in this vehicle", g_vc.last_h, h);
-            show_hint("Paused in this vehicle");
+    g_vc.since += dt;
+    const float h = cam_h_deg(inv);
+    const float p = cam_p_deg(inv);
+    if (!std::isfinite(h) || !std::isfinite(p)) return;
+
+    switch (g_vc.mode) {
+    case VehMode::Settle:
+    case VehMode::Cooldown: {
+        // Wait until you have sat down, are not turning, and the camera is still.
+        const bool moving = std::fabs(tfp::wrap180(h - g_vc.last_h)) > 0.6f || hold;
+        g_vc.last_h = h;
+        if (moving) { if (g_vc.since > 0.3) g_vc.since = 0.3; }
+        const double wait = g_vc.mode == VehMode::Settle ? 1.5 : 2.0;
+        if (g_vc.since >= wait && !moving) {
+            if (std::fabs(h) > 100.0f) return;   // looking back on purpose: wait
+            // One small test write: "2 degrees" as heading, pitch as it is.
+            g_vc.last_h = h;
+            g_vc.probe_p = p;
+            write_camera(inv, kProbeDeg * kDegToRad, kProbeDeg * kDegToRad);
+            g_vc.probe_frames = 0;
+            vehicle_stage(VehMode::Probe);
+        }
+        return;
+    }
+    case VehMode::Probe: {
+        // Two identical small writes, a few frames apart. A camera that takes the
+        // value as-is ends at 2 both times; one that adds ends at +2 then +4.
+        if (hold) {
+            logf("vehicle: test interrupted by the stick; will test again");
+            vehicle_stage(VehMode::Cooldown);
+            return;
+        }
+        ++g_vc.probe_frames;
+        if (g_vc.probe_frames == 4) {
+            g_vc.expect_h = h;                   // after the first write
+            g_vc.probe_p1 = p;
+            write_camera(inv, kProbeDeg * kDegToRad, kProbeDeg * kDegToRad);
+            return;
+        }
+        if (g_vc.probe_frames < 8) return;
+        const float h0 = g_vc.last_h, h1 = g_vc.expect_h, h2 = h;
+        const auto close_to = [](float a, float b) { return std::fabs(tfp::wrap180(a - b)) < 1.2f; };
+        const float p0 = g_vc.probe_p, p1 = g_vc.probe_p1, p2 = p;
+        VehMode m = VehMode::Unknown;
+        if (close_to(h1, kProbeDeg) && close_to(h2, kProbeDeg)) m = VehMode::Absolute;
+        else if (close_to(h1, h0 + kProbeDeg) && close_to(h2, h0 + 2.0f * kProbeDeg)) m = VehMode::Add;
+        int pm = -1;                             // 0 as-is, 1 adds
+        if (close_to(p1, kProbeDeg) && close_to(p2, kProbeDeg)) pm = 0;
+        else if (close_to(p1, p0 + kProbeDeg) && close_to(p2, p0 + 2.0f * kProbeDeg)) pm = 1;
+        if (pm < 0) m = VehMode::Unknown;
+        g_vc.pitch_add = pm == 1;
+        logf("vehicle: test writes: heading %.1f -> %.1f -> %.1f, pitch %.1f -> %.1f -> %.1f -> heading %s, pitch %s",
+             h0, h1, h2, p0, p1, p2, veh_mode_name(m), pm == 1 ? "add" : pm == 0 ? "absolute" : "?");
+        // The test moved the camera by only a few degrees: leave it there (no jump back).
+        if (m == VehMode::Unknown) show_hint("Can't steer this car's camera");
+        vehicle_stage(m);
+        g_vc.applied_yaw = 0.0f;
+        g_vc.applied_pitch = 0.0f;
+        g_vc.resume = 0.0f;                      // fade the look in gently
+        g_vc.check = false;
+        g_vc.off = 0.0f;
+        return;
+    }
+    case VehMode::Unknown:
+        return;
+    case VehMode::Add:
+    case VehMode::Absolute:
+        break;
+    }
+
+    // Did the last write land where we expected?
+    if (g_vc.check && !hold) {
+        const float err = std::fabs(tfp::wrap180(h - g_vc.expect_h));
+        g_vc.off = err > 20.0f ? g_vc.off + dt : std::max(0.0f, g_vc.off - dt);
+        if (g_vc.off > 0.1f) {
+            ++g_vc.problems;
+            logf("vehicle: camera went to %.1f, expected %.1f (mode %s); stopping, will test again", h, g_vc.expect_h, veh_mode_name(g_vc.mode));
+            g_vc.check = false;
+            g_vc.off = 0.0f;
+            vehicle_stage(g_vc.problems >= 3 ? VehMode::Unknown : VehMode::Cooldown);
+            if (g_vc.problems >= 3) show_hint("Can't steer this car's camera");
             return;
         }
     }
-    g_vc.wrote = false;
-    if (hold) {                     // the player is steering the camera
-        g_vc.was_hold = true;
-        g_vc.idle_done = false;
+    g_vc.check = false;
+
+    if (hold) {
+        // Your stick moves the camera; our look offset stays inside it. Soak up our own
+        // changes meanwhile so nothing jumps when you let go.
+        g_vc.applied_yaw = want.yaw;
+        g_vc.applied_pitch = want.pitch;
+        g_vc.resume = 0.0f;
         return;
     }
-    if (g_vc.was_hold) {            // just let go: glide from here
-        g_vc.was_hold = false;
-        const float h = inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_HEADING);
-        const float p = inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_PITCH);
-        g_vc.from_h = std::isfinite(h) ? h / kDegToRad : 0.0f;
-        g_vc.from_p = std::isfinite(p) ? p / kDegToRad : 0.0f;
-        g_vc.t = 0.0f;
-        g_vc.blending = true;
-    }
-    // Inactive and already back at forward: hand the camera back to the game.
-    const bool zero = std::fabs(want.yaw) < 0.05f && std::fabs(want.pitch) < 0.05f;
-    if (!g->active && zero && !g_vc.blending) { g_vc.idle_done = true; return; }
-    if (g_vc.idle_done && zero) return;
-    g_vc.idle_done = false;
+    g_vc.resume = std::min(1.0f, g_vc.resume + dt / std::max(g->cfg.vehicle_return_time_s, 0.05f));
 
-    float th = want.yaw, tp = want.pitch;
-    if (g_vc.blending) {
-        g_vc.t = std::min(1.0f, g_vc.t + dt / std::max(g->cfg.vehicle_return_time_s, 0.05f));
-        const float k = tfp::smoothstep01(g_vc.t);
-        th = g_vc.from_h + tfp::wrap180(want.yaw - g_vc.from_h) * k;
-        tp = g_vc.from_p + (want.pitch - g_vc.from_p) * k;
-        if (g_vc.t >= 1.0f) g_vc.blending = false;
-    }
-    write_camera(inv, th * kDegToRad, tp * kDegToRad);
-    g_vc.wrote = true;
-    g_vc.last_h = th;
-    g_vc.last_p = tp;
+    float dyaw = want.yaw - g_vc.applied_yaw;
+    float dpitch = want.pitch - g_vc.applied_pitch;
+    if (std::fabs(dyaw) < 0.02f && std::fabs(dpitch) < 0.02f) return;
+    const float fade = tfp::smoothstep01(g_vc.resume);
+    const float max_move = g->cfg.max_speed_deg_s * 0.5f * std::max(fade, 0.03f) * dt;
+    dyaw = tfp::clampf(dyaw, -max_move, max_move);
+    dpitch = tfp::clampf(dpitch, -max_move, max_move);
+    // Never push the camera past the car's side window toward the back seat.
+    const float limit = g->cfg.vehicle_max_yaw + 10.0f;
+    if ((h + dyaw > limit && dyaw > 0.0f) || (h + dyaw < -limit && dyaw < 0.0f)) dyaw = 0.0f;
+
+    write_camera(inv, (g_vc.mode == VehMode::Add ? dyaw : h + dyaw) * kDegToRad,
+                 (g_vc.pitch_add ? dpitch : p + dpitch) * kDegToRad);
+    g_vc.applied_yaw += dyaw;
+    g_vc.applied_pitch += dpitch;
+    g_vc.check = true;
+    g_vc.expect_h = h + dyaw;
 }
 
 // Why the look-around is off right now (empty = it should be on).
@@ -505,10 +597,10 @@ void VISE_CALL on_tick(void*, double dt_d)
         }
         if (g_clock < g_trace_until && g_clock >= g_trace_next) {
             g_trace_next = g_clock + 0.25;
-            logf("vehicle trace: cam rel %.1f/%.1f  wrote %.1f/%.1f  want %.1f/%.1f  turning %d",
+            logf("vehicle trace: cam rel %.1f/%.1f  mode %s added %.1f  want %.1f/%.1f  turning %d",
                  inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_HEADING) / kDegToRad,
                  inv.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_PITCH) / kDegToRad,
-                 g_vc.last_h, g_vc.last_p, want.yaw, want.pitch, hold ? 1 : 0);
+                 veh_mode_name(g_vc.mode), g_vc.applied_yaw, want.yaw, want.pitch, hold ? 1 : 0);
         }
 
         const bool veh_offset = g_ctx == 1 && g->cfg.method == "camera" && g->cfg.vehicle_offset_mode;
