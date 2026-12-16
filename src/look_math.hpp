@@ -38,7 +38,9 @@ struct LookSettings {
     // Smoothing (seconds; bigger = smoother but laggier)
     float head_smoothing_s  = 0.07f;
     float gaze_smoothing_s  = 0.20f;
-    float return_time_s     = 0.35f;  // how fast the view eases back when paused / tracking lost
+    float return_time_s     = 0.35f;
+    float gaze_fixation_s   = 0.12f;  // eyes must settle this long before the view follows (0 = off)
+    float gaze_fixation_radius = 0.06f; // how still (0..1 of screen) counts as "settled"  // how fast the view eases back when paused / tracking lost
 };
 
 struct HeadPose {      // degrees, positive yaw = head turned left, positive pitch = head up
@@ -174,6 +176,49 @@ inline float approach(float current, float target, float dt, float time_constant
     const float k = 1.0f - std::exp(-dt / time_constant);
     return current + (target - current) * k;
 }
+
+// Critically damped spring: smooth start AND smooth stop, no overshoot.
+// time_s is roughly how long it takes to settle on a new target.
+struct Spring {
+    float x = 0.0f, v = 0.0f;
+    void reset(float to = 0.0f) { x = to; v = 0.0f; }
+    void update(float target, float dt, float time_s)
+    {
+        if (!std::isfinite(target) || !(dt > 0.0f)) return;
+        if (time_s <= 0.0001f) { x = target; v = 0.0f; return; }
+        const float w = 4.0f / time_s;               // settles to ~2% in time_s
+        const float e = std::exp(-w * dt);
+        const float c = x - target;
+        const float t = (v + w * c) * dt;
+        v = (v - w * t) * e;
+        x = target + (c + t) * e;
+    }
+};
+
+// Keeps the eye point steady during quick glances (saccades) and only follows
+// where your eyes settle (fixations), like Star Citizen's calmer eye look.
+struct FixationFilter {
+    float x = 0.5f, y = 0.5f;          // settled gaze point
+    float cx = 0.5f, cy = 0.5f;        // candidate
+    float held = 0.0f;
+    bool have = false;
+    void update(const Gaze& g, float dt, float radius, float settle_s)
+    {
+        if (!g.valid) return;
+        if (!have) { x = cx = g.x; y = cy = g.y; have = true; return; }
+        const float dx = g.x - cx, dy = g.y - cy;
+        if (dx * dx + dy * dy > radius * radius) { cx = g.x; cy = g.y; held = 0.0f; return; }
+        // Inside the candidate area: average it in, and accept once it has settled.
+        cx += (g.x - cx) * 0.2f;
+        cy += (g.y - cy) * 0.2f;
+        held += dt;
+        if (held >= settle_s) { x = cx; y = cy; }
+    }
+    Gaze settled(bool valid) const { Gaze g{}; g.valid = valid && have; g.x = x; g.y = y; return g; }
+};
+
+// Smooth 0..1 ramp.
+inline float smoothstep01(float t) { t = clampf(t, 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); }
 
 // Wrap an angle in degrees to (-180, 180].
 inline float wrap180(float d)

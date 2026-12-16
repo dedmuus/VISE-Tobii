@@ -108,6 +108,8 @@ plugins\tobii-first-person\tobii-first-person.ini
 | `max_yaw` | `120` | Biggest turn left / right (degrees). |
 | `max_pitch` | `50` | Biggest turn up / down (degrees). |
 | `eye_smoothing` | `0.20` | Lower = eyes feel quicker. |
+| `resume_time` | `0.8` | Fade-in time after you turn with the stick or mouse. |
+| `eye_settle_time` | `0.12` | Eyes must rest this long before the view follows. |
 | `in_vehicles` | `1` | `0` = off while driving. |
 | `pause_while_aiming` | `1` | View goes back to centre when you aim. |
 

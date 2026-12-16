@@ -25,7 +25,8 @@ struct Config {
     float look_input_threshold = 0.02f;  // stick / mouse look above this = player is turning
     float look_hold_s = 0.25f;           // keep off the camera this long after the player turns
     float min_step_deg = 0.25f;          // ignore camera changes smaller than this
-    float max_speed_deg_s = 360.0f;      // fastest the mod will turn the camera           // >0 = write a status line to the log every N seconds
+    float max_speed_deg_s = 360.0f;      // fastest the mod will turn the camera
+    float resume_time_s = 0.8f;          // fade-in time after the player stops turning           // >0 = write a status line to the log every N seconds
     LookSettings look{};
     TrackerConfig tracker{};
 };

@@ -85,6 +85,9 @@ void parse_config(const std::string& text, Config& c)
         else if (k == "turn_input_threshold") c.look_input_threshold = to_float(v, c.look_input_threshold, 0.001f, 0.9f);
         else if (k == "turn_hold_time") c.look_hold_s = to_float(v, c.look_hold_s, 0, 3);
         else if (k == "min_step") c.min_step_deg = to_float(v, c.min_step_deg, 0, 5);
+        else if (k == "resume_time") c.resume_time_s = to_float(v, c.resume_time_s, 0, 5);
+        else if (k == "eye_settle_time") c.look.gaze_fixation_s = to_float(v, c.look.gaze_fixation_s, 0, 1);
+        else if (k == "eye_settle_area") c.look.gaze_fixation_radius = to_float(v, c.look.gaze_fixation_radius, 0.005f, 0.5f);
         else if (k == "max_speed") c.max_speed_deg_s = to_float(v, c.max_speed_deg_s, 10, 2000);
         else if (k == "debug_log_seconds") c.debug_log_seconds = static_cast<int>(to_float(v, 0, 0, 3600));
         else if (k == "look_style") { const auto l = lower(v); if (l == "starcitizen" || l == "classic") L.sc_style = l == "starcitizen"; }
@@ -181,6 +184,10 @@ eye_max_pitch=8
 head_smoothing=0.07
 ; eye_smoothing is like Star Citizen's "Gaze Responsiveness" (lower = more responsive)
 eye_smoothing=0.20
+; Eyes must rest this long (seconds) before the view follows them. Quick glances are ignored.
+eye_settle_time=0.12
+; How still (0..1 of the screen) your eyes must be to count as resting.
+eye_settle_area=0.06
 return_time=0.35
 
 ; ---- Tracker ----------------------------------------------------------------
@@ -200,6 +207,8 @@ mouse_counts_per_degree=8
 ; While you turn with the stick or mouse, the mod pauses so your turn always works.
 ; It waits this many seconds after you stop turning.
 turn_hold_time=0.25
+; After that, head and eye look fades back in over this many seconds.
+resume_time=0.8
 turn_input_threshold=0.02
 ; Ignore camera changes smaller than this (degrees). Stops tiny eye jitter.
 min_step=0.25

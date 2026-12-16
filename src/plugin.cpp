@@ -42,7 +42,7 @@
 namespace {
 
 constexpr const char* kName = "tobii-first-person";
-constexpr const char* kVersion = "0.2.1";
+constexpr const char* kVersion = "0.3.0";
 constexpr float kPi = 3.14159265358979f;
 constexpr float kDegToRad = kPi / 180.0f;
 
@@ -68,6 +68,10 @@ struct State {
     tfp::CentreCalibrator calib{};
     bool calibrating = true;
     tfp::Offset head_s{}, gaze_s{};     // smoothed parts
+    tfp::Spring sh_yaw, sh_pitch, sg_yaw, sg_pitch;
+    tfp::FixationFilter fix;
+    tfp::Offset prev_want{};
+    float resume = 1.0f;                // 0..1 fade-in after the player stops turning
     tfp::Offset applied{};              // degrees currently added to the camera
     bool active = false;
     bool units_degrees = false;         // auto-detected if the game reports degrees
@@ -322,6 +326,10 @@ void VISE_CALL on_tick(void*, double dt_d)
         head.valid = head.valid && s.head_age_s < 0.5;
         tfp::Gaze gaze = s.gaze;
         gaze.valid = gaze.valid && s.gaze_age_s < 0.3;
+        if (g->cfg.look.gaze_fixation_s > 0.0f) {
+            g->fix.update(gaze, dt, g->cfg.look.gaze_fixation_radius, g->cfg.look.gaze_fixation_s);
+            gaze = g->fix.settled(gaze.valid);
+        }
 
         if (g->calibrating && head.valid) {
             g->calib.add(head);
@@ -360,15 +368,18 @@ void VISE_CALL on_tick(void*, double dt_d)
         }
         const float head_tc = (g->active && head.valid) ? L.head_smoothing_s : L.return_time_s;
         const float gaze_tc = (g->active && gaze.valid) ? L.gaze_smoothing_s : L.return_time_s;
-        g->head_s.yaw = tfp::approach(g->head_s.yaw, head_t.yaw, dt, head_tc);
-        g->head_s.pitch = tfp::approach(g->head_s.pitch, head_t.pitch, dt, head_tc);
-        g->gaze_s.yaw = tfp::approach(g->gaze_s.yaw, gaze_t.yaw, dt, gaze_tc);
-        g->gaze_s.pitch = tfp::approach(g->gaze_s.pitch, gaze_t.pitch, dt, gaze_tc);
+        // Springs: smooth start and smooth stop (no sudden snaps).
+        g->sh_yaw.update(head_t.yaw, dt, head_tc * 3.0f);
+        g->sh_pitch.update(head_t.pitch, dt, head_tc * 3.0f);
+        g->sg_yaw.update(gaze_t.yaw, dt, gaze_tc * 3.0f);
+        g->sg_pitch.update(gaze_t.pitch, dt, gaze_tc * 3.0f);
+        g->head_s = {g->sh_yaw.x, g->sh_pitch.x};
+        g->gaze_s = {g->sg_yaw.x, g->sg_pitch.x};
 
         tfp::Offset want{g->head_s.yaw + g->gaze_s.yaw, g->head_s.pitch + g->gaze_s.pitch};
         want.yaw = tfp::clampf(want.yaw, -170.0f, 170.0f);
         want.pitch = tfp::clampf(want.pitch, -80.0f, 80.0f);
-        if (!g->active && std::fabs(want.yaw) < 0.5f && std::fabs(want.pitch) < 0.5f) { want = {}; g->head_s = {}; g->gaze_s = {}; }
+        if (!g->active && std::fabs(want.yaw) < 0.5f && std::fabs(want.pitch) < 0.5f) { want = {}; g->head_s = {}; g->gaze_s = {}; g->sh_yaw.reset(); g->sh_pitch.reset(); g->sg_yaw.reset(); g->sg_pitch.reset(); }
 
         // Never fight the player's own turning: while the stick / mouse is turning the
         // camera (and a moment after), leave the camera alone. Moving it in the same
@@ -376,6 +387,17 @@ void VISE_CALL on_tick(void*, double dt_d)
         const float look = player_look_input(inv);
         g->look_hold = look > g->cfg.look_input_threshold ? g->cfg.look_hold_s : std::max(0.0f, g->look_hold - dt);
         const bool hold = g->cfg.method == "camera" && g->look_hold > 0.0f;
+
+        if (hold) {
+            // While the player turns, soak up our own changes instead of saving them
+            // for later, so nothing jumps when they let go.
+            g->applied.yaw += want.yaw - g->prev_want.yaw;
+            g->applied.pitch += want.pitch - g->prev_want.pitch;
+            g->resume = 0.0f;
+        } else {
+            g->resume = std::min(1.0f, g->resume + dt / std::max(g->cfg.resume_time_s, 0.01f));
+        }
+        g->prev_want = want;
 
         float dyaw = want.yaw - g->applied.yaw;
         float dpitch = want.pitch - g->applied.pitch;
@@ -385,7 +407,9 @@ void VISE_CALL on_tick(void*, double dt_d)
         const float step = returning ? 0.0f : g->cfg.min_step_deg;
         if (!hold && (std::fabs(dyaw) >= std::max(step, 0.01f) || std::fabs(dpitch) >= std::max(step, 0.01f))) {
             // Limit the speed so a catch-up after holding is not a jump.
-            const float max_move = g->cfg.max_speed_deg_s * dt;
+            // ...and fade back in gently after the player stops turning.
+            const float fade = tfp::smoothstep01(g->resume);
+            const float max_move = g->cfg.max_speed_deg_s * std::max(fade, 0.02f) * dt;
             dyaw = tfp::clampf(dyaw, -max_move, max_move);
             dpitch = tfp::clampf(dpitch, -max_move, max_move);
             nudge_camera(inv, dyaw, dpitch);

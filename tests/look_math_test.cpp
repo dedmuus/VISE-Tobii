@@ -85,6 +85,26 @@ int main()
         CHECK(cf.yaw == 0.0f);
     }
 
+    // Spring: reaches the target, never overshoots, starts gently
+    {
+        Spring sp;
+        float maxx = 0.0f, first = 0.0f;
+        for (int i = 0; i < 120; ++i) { sp.update(10.0f, 1.0f / 60.0f, 0.5f); maxx = std::max(maxx, sp.x); if (i == 0) first = sp.x; }
+        CHECK(near(sp.x, 10.0f, 0.05f));
+        CHECK(maxx <= 10.001f);
+        CHECK(first < 0.2f);   // no jump on the first frame
+    }
+    // Fixation filter: a quick glance is ignored, a steady look is followed
+    {
+        FixationFilter f;
+        f.update(Gaze{true, 0.5f, 0.5f}, 0.016f, 0.06f, 0.12f);
+        for (int i = 0; i < 4; ++i) f.update(Gaze{true, 0.95f, 0.5f}, 0.016f, 0.06f, 0.12f);   // 64 ms glance
+        for (int i = 0; i < 2; ++i) f.update(Gaze{true, 0.5f, 0.5f}, 0.016f, 0.06f, 0.12f);
+        CHECK(near(f.settled(true).x, 0.5f, 0.02f));
+        for (int i = 0; i < 20; ++i) f.update(Gaze{true, 0.95f, 0.5f}, 0.016f, 0.06f, 0.12f);  // 320 ms look
+        CHECK(f.settled(true).x > 0.9f);
+    }
+
     // Calibration
     CentreCalibrator c;
     c.add(HeadPose{true, 1.0f, 2.0f});

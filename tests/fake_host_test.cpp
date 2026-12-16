@@ -147,6 +147,21 @@ int main()
     game.look_input = 0.0f;
     for (int i = 0; i < 120; ++i) { tfp_test_push(28.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
     CHECK(tfp_test_applied_yaw() > 55.0f);
+    // Turn with the stick while moving the head back to centre, then let go:
+    // the view must fade in gently, never snap.
+    game.look_input = 0.6f;
+    for (int i = 0; i < 60; ++i) { tfp_test_push(3.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
+    game.look_input = 0.0f;
+    float biggest = 0.0f, last = game.rel_h;
+    for (int i = 0; i < 120; ++i) {
+        tfp_test_push(28.0f, 0.0f, true, 0.5f, 0.5f);
+        run(1.0 / 60.0);
+        biggest = std::max(biggest, std::fabs(deg(game.rel_h - last)));
+        last = game.rel_h;
+    }
+    std::printf("after letting go: biggest per-frame move %.2f deg\n", biggest);
+    CHECK(biggest < 2.5f);
+
     // Holding the head still: no camera moves at all (no per-frame fighting).
     const int cuts3 = game.cuts;
     for (int i = 0; i < 60; ++i) { tfp_test_push(28.0f, 0.0f, true, 0.5f, 0.5f); run(1.0 / 60.0); }
