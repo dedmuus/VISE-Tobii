@@ -264,4 +264,4 @@ build/tfp_fake_host_test
 
 <br>
 
-<sub>Tobii is a trademark of Tobii AB. Star Citizen is a trademark of Cloud Imperium Games. GTA VI is a trademark of Rockstar Games. This is an unofficial fan mod. It is not made or endorsed by any of them. Released under the [MIT License](LICENSE).</sub>
+<sub>Tobii is a trademark of Tobii AB. Star Citizen is a trademark of Cloud Imperium Games. GTA VI is a trademark of Rockstar Games. This is an unofficial fan mod. It is not made or endorsed by any of them. Copyright (c) 2026 dedmuus. Released under the [GNU General Public License v3.0](LICENSE).</sub>
