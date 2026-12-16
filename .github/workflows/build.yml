@@ -13,7 +13,16 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # This repo uses SHA-256 git objects, which actions/checkout cannot fetch yet,
+      # so clone it with plain git instead.
+      - name: Get code
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git clone -q "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" src-tmp
+          git -C src-tmp checkout -q "$GITHUB_SHA"
+          shopt -s dotglob && mv src-tmp/* . && rmdir src-tmp
       - name: Get VISE SDK (v0.4.0, ABI 1.1)
         uses: actions/checkout@v4
         with:
@@ -33,7 +42,16 @@ jobs:
     runs-on: windows-latest
     needs: tests
     steps:
-      - uses: actions/checkout@v4
+      # This repo uses SHA-256 git objects, which actions/checkout cannot fetch yet,
+      # so clone it with plain git instead.
+      - name: Get code
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git clone -q "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" src-tmp
+          git -C src-tmp checkout -q "$GITHUB_SHA"
+          shopt -s dotglob && mv src-tmp/* . && rmdir src-tmp
       - name: Get VISE SDK (v0.4.0, ABI 1.1)
         uses: actions/checkout@v4
         with:
