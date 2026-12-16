@@ -13,7 +13,7 @@
 
 ## 👀 What is this?
 
-A mod for **GTA VI** on PC.
+A mod for **VISE** on PC.
 
 It lets you **look around in first person** with a **Tobii eye tracker**.
 
