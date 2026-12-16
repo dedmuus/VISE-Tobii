@@ -42,6 +42,21 @@ Your mouse and controller still work as normal.
 
 <br>
 
+## 🎮 Works with
+
+The mod runs on **VISE**, so it works with the runners that VISE supports.
+
+| Runner | Status |
+| :-- | :-- |
+| [**VODKA**](https://github.com/skuza-oss/vodka) | ✅ **Tested in game** |
+| **LarpCity** (and Larp / CNF-Larp) | 🟡 **Supported**, not tested in game yet |
+| Other VISE runners | 🟡 Should work. See the [VISE runner list](https://github.com/letilav0/VISE#readme). |
+
+> [!TIP]
+> Tried it on a runner that is not marked as tested? [Tell us how it went](../../issues).
+
+<br>
+
 ## ✅ What you need
 
 | | What | Where to get it |
@@ -63,6 +78,13 @@ Your mouse and controller still work as normal.
 2. **Download** `tobii-first-person.asi` from the [latest release](../../releases/latest).
 3. **Copy** it into your runner's **`plugins`** folder.
    This is the same folder as your other `.asi` mods.
+
+   | Runner | Where the `plugins` folder is |
+   | :-- | :-- |
+   | **VODKA** | The `plugins` folder VISE uses for VODKA |
+   | **LarpCity** | `Larp\bin\plugins` (next to `larp.exe`) |
+   | **Other runners** | The `plugins` folder next to the runner `.exe` |
+
 4. **Start** the game and load your save.
 5. Open the **VISE menu**. Turn on **First-Person View**.
 6. **Look** at the middle of the screen for one second.
